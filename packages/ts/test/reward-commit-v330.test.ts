@@ -53,3 +53,30 @@ describe("v3.3.0 reward commit messages", () => {
     expect(back.rollupId).toBe("rollup-a");
   });
 });
+
+import { MsgClaimBatchReward, MsgClaimBatchRewardResponse } from "../src/tx/codecs";
+import { claimBatchRewardMsg } from "../src/tx/messages";
+import { RDK_TYPES } from "../src/tx/registry";
+import { mapBatchView, mapParamsView } from "../src/client/views";
+
+describe("v3.3.0 batch reward claim", () => {
+  it("builds and round-trips MsgClaimBatchReward", () => {
+    const msg = claimBatchRewardMsg({ claimer: "qor1committer", rollupId: "rollup-a", batchIndex: 7 });
+    expect(msg.typeUrl).toBe("/qorechain.rdk.v1.MsgClaimBatchReward");
+    const v = msg.value as MsgClaimBatchReward;
+    const bytes = MsgClaimBatchReward.encode(v).finish();
+    // field 1 "qor1committer", field 2 "rollup-a", field 3 varint 7
+    expect(Buffer.from(bytes).toString("hex")).toBe(
+      "0a0d" + Buffer.from("qor1committer").toString("hex") + "1208" + Buffer.from("rollup-a").toString("hex") + "1807",
+    );
+    const back = MsgClaimBatchReward.decode(bytes);
+    expect(back).toEqual({ claimer: "qor1committer", rollupId: "rollup-a", batchIndex: 7n });
+    expect(MsgClaimBatchRewardResponse.decode(Uint8Array.from([0x08, 0x2a])).paid).toBe(42n);
+    expect(RDK_TYPES.some(([url]) => url === "/qorechain.rdk.v1.MsgClaimBatchReward")).toBe(true);
+  });
+  it("reads reward_to and the commitment lifetime from the node", () => {
+    expect(mapBatchView({ rollup_id: "r", reward_to: "qor1committer" } as never).rewardTo).toBe("qor1committer");
+    expect(mapParamsView({ batch_reward_commit_ttl_blocks: "1200" } as never).batchRewardCommitTtlBlocks).toBe(1200);
+    expect(mapParamsView({} as never).batchRewardCommitTtlBlocks).toBeUndefined();
+  });
+});

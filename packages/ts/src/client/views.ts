@@ -59,6 +59,8 @@ export interface ParamsView {
   proverRewardBps?: number;
   proposerRewardBps?: number;
   batchRewardsOff?: boolean;
+  /** Chain v3.3.0+: blocks a reward commitment is held before it is pruned. */
+  batchRewardCommitTtlBlocks?: number;
 }
 
 /** A rollup's configuration and status. */
@@ -162,6 +164,11 @@ export interface BatchView {
    */
   rewardClaim?: string;
   rewardPaid?: string;
+  /**
+   * Chain v3.3.0+: who the reward is paid to (the account whose commitment
+   * bound it, at submit or by `claimBatchRewardMsg`); "" while unclaimed.
+   */
+  rewardTo?: string;
 }
 
 /** A rollup's inbox (chain v3.2.8+). Hex fields are as the node serves them. */
@@ -297,6 +304,7 @@ export function mapParamsView(raw: RawRecord): ParamsView {
     })(),
     proverRewardBps: optNum(raw, "prover_reward_bps", "proverRewardBps"),
     proposerRewardBps: optNum(raw, "proposer_reward_bps", "proposerRewardBps"),
+    batchRewardCommitTtlBlocks: optNum(raw, "batch_reward_commit_ttl_blocks", "batchRewardCommitTtlBlocks"),
     batchRewardsOff: (() => {
       const v = pick(raw, "batch_rewards_off", "batchRewardsOff");
       return v === undefined || v === null || v === "" ? undefined : v === true || v === "true";
@@ -405,5 +413,6 @@ export function mapBatchView(raw: RawRecord): BatchView {
     withdrawalsRootReduced: pick(raw, "withdrawals_root_reduced", "withdrawalsRootReduced") === true,
     rewardClaim: str(pick(raw, "reward_claim", "rewardClaim"), "0"),
     rewardPaid: str(pick(raw, "reward_paid", "rewardPaid"), "0"),
+    rewardTo: str(pick(raw, "reward_to", "rewardTo")),
   };
 }

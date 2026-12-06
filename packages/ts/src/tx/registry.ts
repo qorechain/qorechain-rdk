@@ -13,6 +13,7 @@ import {
   MsgResumeRollup,
   MsgSetRollupMembers,
   MsgCommitBatchReward,
+  MsgClaimBatchReward,
   MsgSetRollupSequencing,
   MsgSetVerificationKey,
   MsgStopRollup,
@@ -42,6 +43,7 @@ export const RDK_TYPES: ReadonlyArray<[string, GeneratedType]> = [
   [MsgUnbondRollupSubmitter.typeUrl, MsgUnbondRollupSubmitter as GeneratedType],
   [MsgSetRollupMembers.typeUrl, MsgSetRollupMembers as GeneratedType],
   [MsgCommitBatchReward.typeUrl, MsgCommitBatchReward as GeneratedType],
+  [MsgClaimBatchReward.typeUrl, MsgClaimBatchReward as GeneratedType],
   // x/pqc KEM registry (chain v3.2.5+), for private-rollup members.
   [MsgRegisterKEMKey.typeUrl, MsgRegisterKEMKey as GeneratedType],
 ];

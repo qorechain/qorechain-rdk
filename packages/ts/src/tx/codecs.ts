@@ -876,6 +876,31 @@ export const MsgCommitBatchReward = tableCodec<MsgCommitBatchReward>("MsgCommitB
   [3, "batchIndex", "uint64"],
   [4, "commitment", "bytes"],
 ]);
+/**
+ * Claims a settled based batch's reward for the sender (chain v3.3.0+,
+ * `rdk-batch-rewards`): the sender must have committed to that batch with
+ * `MsgCommitBatchReward` in a block before the batch's, and the commitment
+ * must still be held (`batch_reward_commit_ttl_blocks`). Use it when the batch
+ * reached the chain without `rewardTo` naming the sender (for example a copy
+ * landed first). A final batch is paid at once, any other at finality.
+ */
+export interface MsgClaimBatchReward {
+  claimer: string;
+  rollupId: string;
+  batchIndex: bigint;
+}
+export const MsgClaimBatchReward = tableCodec<MsgClaimBatchReward>("MsgClaimBatchReward", [
+  [1, "claimer", "string"],
+  [2, "rollupId", "string"],
+  [3, "batchIndex", "uint64"],
+]);
+/** `paid`: uqor paid by the claim (0 when the batch is not final yet). */
+export interface MsgClaimBatchRewardResponse {
+  paid: bigint;
+}
+export const MsgClaimBatchRewardResponse = tableCodec<MsgClaimBatchRewardResponse>("MsgClaimBatchRewardResponse", [
+  [1, "paid", "uint64"],
+]);
 export interface MsgSetRollupMembersResponse {
   epoch: bigint;
 }

@@ -396,3 +396,22 @@ export function registerKemKeyMsg(input: { sender: string; publicKey: Bytes; alg
     }),
   };
 }
+
+/**
+ * Chain v3.3.0+: claim the reward of a settled based batch for `claimer`, who
+ * committed to it with `commitBatchRewardMsg` in a block before the batch's.
+ * Needed only when the batch reached the chain without `rewardTo` naming the
+ * claimer; resubmitting the same batch content with `rewardTo` has the same
+ * effect. Until the reward is paid, the commitment from the earliest block
+ * wins.
+ */
+export function claimBatchRewardMsg(input: { claimer: string; rollupId: string; batchIndex: Numeric }): EncodeObject {
+  return {
+    typeUrl: codecs.MsgClaimBatchReward.typeUrl,
+    value: codecs.MsgClaimBatchReward.fromPartial({
+      claimer: input.claimer,
+      rollupId: input.rollupId,
+      batchIndex: big(input.batchIndex),
+    }),
+  };
+}
