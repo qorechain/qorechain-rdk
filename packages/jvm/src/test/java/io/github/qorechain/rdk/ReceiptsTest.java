@@ -67,14 +67,14 @@ class ReceiptsTest {
             if (req.url.contains("/qorechain/rdk/v1/batch/")) {
                 return new Transport.Response(
                         200,
-                        "{\"batch\":{\"rollup_id\":\"r1\",\"batch_index\":7,\"state_root\":\""
+                        "{\"batch\":{\"rollup_id\":\"r1\",\"batch_index\":7,\"status\":\"finalized\",\"state_root\":\""
                                 + stateRootHex
                                 + "\"}}");
             }
             if (req.url.contains("/qorechain/multilayer/v1/anchors/")) {
                 return new Transport.Response(
                         200,
-                        "{\"anchors\":[{\"layer_id\":\"layer-r1\",\"layer_height\":42,"
+                        "{\"anchors\":[{\"layer_id\":\"layer-r1\",\"layer_height\":7,"
                                 + "\"state_root\":\""
                                 + stateRootHex
                                 + "\",\"validator_set_hash\":\""
@@ -108,7 +108,7 @@ class ReceiptsTest {
         // Generate a keypair and sign the exact canonical message the anchor commits to.
         byte[][] kp = Pqc.mldsaKeygen("ml-dsa-87");
         String pubHex = Bytes.bytesToHex(kp[0]);
-        byte[] message = Receipts.anchorSignBytes("layer-r1", 42, STATE_ROOT, VSH);
+        byte[] message = Receipts.anchorSignBytes("layer-r1", 7, STATE_ROOT, VSH);
         String sigHex = Bytes.bytesToHex(Pqc.mldsaSign("ml-dsa-87", kp[1], message));
 
         RdkClient c = client(pubHex, sigHex);
@@ -121,7 +121,7 @@ class ReceiptsTest {
         assertEquals("ML-DSA-87", receipt.algorithm);
         assertEquals(STATE_ROOT, receipt.stateRoot);
         assertEquals(STATE_ROOT, receipt.batchStateRoot);
-        assertEquals(42, receipt.layerHeight);
+        assertEquals(7, receipt.layerHeight);
         assertEquals(CREATOR, receipt.creator);
 
         ReceiptVerification v = Receipts.verifySettlementReceipt(receipt, c);
@@ -139,7 +139,7 @@ class ReceiptsTest {
     void signatureOnlyIsNeverValidEvenForAGenuineReceipt() {
         byte[][] kp = Pqc.mldsaKeygen("ml-dsa-87");
         String pubHex = Bytes.bytesToHex(kp[0]);
-        byte[] message = Receipts.anchorSignBytes("layer-r1", 42, STATE_ROOT, VSH);
+        byte[] message = Receipts.anchorSignBytes("layer-r1", 7, STATE_ROOT, VSH);
         String sigHex = Bytes.bytesToHex(Pqc.mldsaSign("ml-dsa-87", kp[1], message));
 
         SettlementReceipt receipt =
@@ -158,7 +158,7 @@ class ReceiptsTest {
     void refusesToVerifyWithNoClientAtAll() {
         byte[][] kp = Pqc.mldsaKeygen("ml-dsa-87");
         String pubHex = Bytes.bytesToHex(kp[0]);
-        byte[] message = Receipts.anchorSignBytes("layer-r1", 42, STATE_ROOT, VSH);
+        byte[] message = Receipts.anchorSignBytes("layer-r1", 7, STATE_ROOT, VSH);
         String sigHex = Bytes.bytesToHex(Pqc.mldsaSign("ml-dsa-87", kp[1], message));
 
         SettlementReceipt receipt =
@@ -176,7 +176,7 @@ class ReceiptsTest {
     void rejectsATamperedSignatureAgainstTheChain() {
         byte[][] kp = Pqc.mldsaKeygen("ml-dsa-87");
         String pubHex = Bytes.bytesToHex(kp[0]);
-        byte[] message = Receipts.anchorSignBytes("layer-r1", 42, STATE_ROOT, VSH);
+        byte[] message = Receipts.anchorSignBytes("layer-r1", 7, STATE_ROOT, VSH);
         byte[] sig = Pqc.mldsaSign("ml-dsa-87", kp[1], message);
         sig[10] ^= (byte) 0xff;
         String badSigHex = Bytes.bytesToHex(sig);
@@ -249,7 +249,7 @@ class ReceiptsTest {
                                 Pqc.mldsaSign(
                                         "ml-dsa-87",
                                         kp[1],
-                                        Receipts.anchorSignBytes("layer-r1", 42, STATE_ROOT, VSH))));
+                                        Receipts.anchorSignBytes("layer-r1", 7, STATE_ROOT, VSH))));
         ReceiptVerification onChain = Receipts.verifySettlementReceipt(fake, honest);
         assertFalse(onChain.valid);
         assertEquals(ReceiptVerificationMode.CHAIN, onChain.mode);

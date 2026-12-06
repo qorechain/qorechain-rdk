@@ -96,8 +96,13 @@ type ReceiptChecks struct {
 	// BatchStateRoot is true when the chain's batch carries the receipt's state
 	// root.
 	BatchStateRoot bool
-	// AnchorOnChain is true when an anchor exists on chain that matches every
-	// anchor field of the receipt: state root, layer height, validator-set
+	// BatchFinalized is true when the chain's batch is finalized. A submitted
+	// or challenged batch can still be rejected and its index reused, so its
+	// receipt is only pending.
+	BatchFinalized bool
+	// AnchorOnChain is true when an anchor exists on chain that is the batch's
+	// own anchor (the chain writes a settlement anchor at layer height = batch
+	// index) and matches every anchor field of the receipt: state root, layer height, validator-set
 	// hash, signature, Main Chain height, anchor time, transaction count and
 	// compressed state proof.
 	AnchorOnChain bool
@@ -116,8 +121,16 @@ type ReceiptChecks struct {
 
 // ReceiptVerification is the outcome of verifying a receipt.
 type ReceiptVerification struct {
-	// Valid is true only when the receipt was reproduced from live chain state.
+	// Valid is true only when the receipt was reproduced from live chain state
+	// and its batch is finalized.
 	Valid bool
+	// Pending is true when every check passed but the chain has not finalized
+	// the batch yet (it is submitted or challenged): the receipt is not valid
+	// until the batch finalizes, and never if it is rejected. Verify it again
+	// after the challenge window.
+	Pending bool
+	// BatchStatus is the batch's status as the chain reported it, once read.
+	BatchStatus string
 	// Mode records which check was actually performed.
 	Mode   ReceiptVerificationMode
 	Checks ReceiptChecks
@@ -292,6 +305,9 @@ func BuildSettlementReceipt(ctx context.Context, client *RdkClient, rollupID str
 	if err != nil {
 		return SettlementReceipt{}, err
 	}
+	if batch.Status == "rejected" {
+		return SettlementReceipt{}, fmt.Errorf("batch %d of rollup %q was rejected; it has no settlement receipt", batchIndex, rollupID)
+	}
 	batchStateRootHex := hexWireBytes(batch.StateRoot)
 
 	anchors, err := client.Rest.GetAnchors(ctx, rollup.LayerID)
@@ -300,7 +316,10 @@ func BuildSettlementReceipt(ctx context.Context, client *RdkClient, rollupID str
 	}
 	var covering *AnchorView
 	for i := range anchors {
-		if anchors[i].StateRoot != "" && anchors[i].StateRoot == batchStateRootHex {
+		// A settlement anchor's layer height is its batch index: an anchor for
+		// another index with the same root does not cover this batch.
+		if anchors[i].StateRoot != "" && anchors[i].StateRoot == batchStateRootHex &&
+			anchors[i].LayerHeight == batchIndex {
 			covering = &anchors[i]
 			break
 		}
@@ -488,6 +507,12 @@ func VerifySettlementReceipt(ctx context.Context, receipt SettlementReceipt, cre
 	if !checks.BatchStateRoot {
 		return fail("the chain's batch does not carry the receipt's state root (StateRoot and BatchStateRoot)")
 	}
+	if batch.Status == "rejected" {
+		v := fail("batch %d was rejected by the chain", receipt.BatchIndex)
+		v.BatchStatus = batch.Status
+		return v
+	}
+	checks.BatchFinalized = batch.Status == "finalized"
 
 	// 3. An anchor matching this receipt must actually exist on chain, and agree
 	//    with it on every anchor field the receipt states. The matched anchor,
@@ -501,6 +526,7 @@ func VerifySettlementReceipt(ctx context.Context, receipt SettlementReceipt, cre
 		a := anchors[i]
 		if a.StateRoot == receipt.StateRoot &&
 			a.LayerHeight == receipt.LayerHeight &&
+			a.LayerHeight == receipt.BatchIndex &&
 			a.PqcSignature == receipt.PqcSignature {
 			matched = &a
 			break
@@ -550,6 +576,7 @@ func VerifySettlementReceipt(ctx context.Context, receipt SettlementReceipt, cre
 	if !checks.PqcSignature {
 		return ReceiptVerification{
 			Valid:            false,
+			BatchStatus:      batch.Status,
 			Mode:             ReceiptModeChain,
 			Checks:           checks,
 			SignBytesVersion: version,
@@ -559,10 +586,28 @@ func VerifySettlementReceipt(ctx context.Context, receipt SettlementReceipt, cre
 				version, matched.MainChainHeight),
 		}
 	}
+	if !checks.BatchFinalized {
+		state := "not finalized"
+		if batch.Status != "" {
+			state = fmt.Sprintf("still %q", batch.Status)
+		}
+		return ReceiptVerification{
+			Valid:            false,
+			Pending:          true,
+			BatchStatus:      batch.Status,
+			Mode:             ReceiptModeChain,
+			Checks:           checks,
+			SignBytesVersion: version,
+			Anchor:           matched,
+			Reason: fmt.Sprintf("batch %d is %s: the receipt is pending until the chain finalizes it, and void if the batch is rejected",
+				receipt.BatchIndex, state),
+		}
+	}
 	verified := receiptFromParts(receipt.RollupID, rollup.LayerID, receipt.BatchIndex, rollup.Creator,
 		*matched, receipt.BatchStateRoot, chainID)
 	return ReceiptVerification{
 		Valid:            true,
+		BatchStatus:      batch.Status,
 		Mode:             ReceiptModeChain,
 		Checks:           checks,
 		SignBytesVersion: version,

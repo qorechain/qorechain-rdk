@@ -104,8 +104,12 @@ class ReceiptChecks:
     rollup_layer_binding: bool = False
     #: The chain's batch carries the receipt's state root.
     batch_state_root: bool = False
-    #: An anchor exists on chain that matches every anchor field of the
-    #: receipt: state root, layer height, validator-set hash, signature, Main
+    #: The chain's batch is finalized. A submitted or challenged batch can still
+    #: be rejected and its index reused, so its receipt is only pending.
+    batch_finalized: bool = False
+    #: An anchor exists on chain that is the batch's own anchor (the chain
+    #: writes a settlement anchor at layer height = batch index) and matches
+    #: every anchor field of the receipt: state root, layer height, validator-set hash, signature, Main
     #: Chain height, anchor time, and (when present) transaction count and
     #: compressed state proof.
     anchor_on_chain: bool = False
@@ -123,7 +127,8 @@ class ReceiptChecks:
 class ReceiptVerification:
     """The outcome of verifying a receipt."""
 
-    #: True only when the receipt was reproduced from live chain state.
+    #: True only when the receipt was reproduced from live chain state and its
+    #: batch is finalized.
     valid: bool
     #: Which check was actually performed: ``"chain"`` or ``"signature-only"``.
     mode: ReceiptVerificationMode = MODE_CHAIN
@@ -137,6 +142,13 @@ class ReceiptVerification:
     anchor: Optional[AnchorView] = None
     #: The receipt rebuilt from chain state, set only when ``valid`` is true.
     verified_receipt: Optional[SettlementReceipt] = None
+    #: True when every check passed but the chain has not finalized the batch
+    #: yet (it is submitted or challenged): the receipt is not valid until the
+    #: batch finalizes, and never if it is rejected. Verify it again after the
+    #: challenge window.
+    pending: bool = False
+    #: The batch's status as the chain reported it, once the batch was read.
+    batch_status: Optional[str] = None
 
 
 def anchor_sign_bytes_v1(
@@ -279,9 +291,12 @@ def build_settlement_receipt(
 ) -> SettlementReceipt:
     """Build a settlement receipt for ``rollup_id``'s batch ``batch_index``.
 
-    Resolve the rollup's layer, read the batch's state root, and find the state
-    anchor that commits that root to the Main Chain. Raises if the rollup has no
-    layer, the batch is missing, or no anchor covers the batch's state root yet.
+    Resolve the rollup's layer, read the batch's state root, and find the
+    batch's own state anchor (the one at layer height ``batch_index`` that
+    commits that root to the Main Chain). Raises if the rollup has no layer, the
+    batch is missing or was rejected, or no anchor for the batch covers its
+    state root yet. A receipt for a batch that is not finalized yet verifies as
+    pending.
     """
     rollup = client.rest.get_rollup(rollup_id)
     if not rollup.layer_id:
@@ -290,13 +305,26 @@ def build_settlement_receipt(
             "-- it is not anchored to a multilayer layer"
         )
     batch = client.rest.get_batch(rollup_id, batch_index)
+    if batch.status == "rejected":
+        raise ValueError(
+            f'batch {batch_index} of rollup "{rollup_id}" was rejected; '
+            "it has no settlement receipt"
+        )
     batch_state_root_hex = (
         bytes_to_hex(decode_wire_bytes(batch.state_root)) if batch.state_root else ""
     )
 
     anchors = client.rest.get_anchors(rollup.layer_id)
     covering = next(
-        (a for a in anchors if a.state_root and a.state_root == batch_state_root_hex),
+        # A settlement anchor's layer height is its batch index: an anchor for
+        # another index with the same root does not cover this batch.
+        (
+            a
+            for a in anchors
+            if a.state_root
+            and a.state_root == batch_state_root_hex
+            and a.layer_height == batch_index
+        ),
         None,
     )
     anchor = covering or client.rest.get_latest_anchor(rollup.layer_id)
@@ -536,6 +564,12 @@ def verify_settlement_receipt(
             "the chain's batch does not carry the receipt's state root "
             "(state_root and batch_state_root)"
         )
+    batch_status = batch.status or ""
+    if batch_status == "rejected":
+        v = fail(f"batch {receipt.batch_index} was rejected by the chain")
+        v.batch_status = batch_status
+        return v
+    checks.batch_finalized = batch_status == "finalized"
 
     # 3. An anchor matching this receipt must actually exist on chain, and agree
     # with it on every anchor field the receipt states. The matched anchor, not
@@ -550,6 +584,7 @@ def verify_settlement_receipt(
             for a in anchors
             if a.state_root == receipt.state_root
             and a.layer_height == receipt.layer_height
+            and a.layer_height == receipt.batch_index
             and a.pqc_signature == receipt.pqc_signature
         ),
         None,
@@ -613,14 +648,31 @@ def verify_settlement_receipt(
             checks=checks,
             sign_bytes_version=version,
             anchor=matched,
+            batch_status=batch_status,
             reason=(
                 "Dilithium-5 anchor signature did not verify against the "
                 f"creator's registered key (checked as {version}, for an anchor "
                 f"at height {matched.main_chain_height})"
             ),
         )
+    if not checks.batch_finalized:
+        state = f'still "{batch_status}"' if batch_status else "not finalized"
+        return ReceiptVerification(
+            valid=False,
+            pending=True,
+            batch_status=batch_status,
+            mode=MODE_CHAIN,
+            checks=checks,
+            sign_bytes_version=version,
+            anchor=matched,
+            reason=(
+                f"batch {receipt.batch_index} is {state}: the receipt is pending "
+                "until the chain finalizes it, and void if the batch is rejected"
+            ),
+        )
     return ReceiptVerification(
         valid=True,
+        batch_status=batch_status,
         mode=MODE_CHAIN,
         checks=checks,
         sign_bytes_version=version,

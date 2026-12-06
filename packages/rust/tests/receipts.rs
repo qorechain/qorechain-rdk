@@ -124,7 +124,8 @@ fn chain_fixture(tamper_signature: bool) -> ChainFixture {
     let g = golden();
     let asb = &g["anchorSignBytes"];
     let layer_id = asb["layerId"].as_str().unwrap().to_string();
-    let layer_height = asb["layerHeight"].as_u64().unwrap();
+    // A settlement anchor sits at layer height = batch index (batch 0 here).
+    let layer_height = 0u64;
     let state_root_hex = asb["stateRoot"].as_str().unwrap().to_string();
     let vsh_hex = asb["validatorSetHash"].as_str().unwrap().to_string();
 
@@ -150,7 +151,7 @@ fn chain_fixture(tamper_signature: bool) -> ChainFixture {
         (
             "/qorechain/rdk/v1/batch/",
             serde_json::json!({
-                "batch": { "batch_index": 0, "state_root": b64_hex(&state_root_hex) }
+                "batch": { "batch_index": 0, "state_root": b64_hex(&state_root_hex), "status": "finalized" }
             }),
         ),
         (

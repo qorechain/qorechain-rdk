@@ -55,7 +55,8 @@ def _receipt_routes(golden, tamper_signature: bool = False):
     from qorpqc import mldsa
 
     pk, sk = mldsa.keygen()
-    message = anchor_sign_bytes(layer_id, av["layerHeight"], state_root_hex, vsh_hex)
+    # A settlement anchor sits at layer height = batch index (batch 0 here).
+    message = anchor_sign_bytes(layer_id, 0, state_root_hex, vsh_hex)
     signature = bytearray(mldsa.sign(sk, message))
     if tamper_signature:
         signature[10] ^= 0xFF
@@ -63,7 +64,7 @@ def _receipt_routes(golden, tamper_signature: bool = False):
     creator = "qor1creator"
     anchor = {
         "layer_id": layer_id,
-        "layer_height": av["layerHeight"],
+        "layer_height": 0,
         "state_root": bytes_to_base64(bytes.fromhex(state_root_hex)),
         "validator_set_hash": bytes_to_base64(bytes.fromhex(vsh_hex)),
         "main_chain_height": 1000,

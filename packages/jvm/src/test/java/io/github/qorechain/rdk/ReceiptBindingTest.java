@@ -34,7 +34,7 @@ class ReceiptBindingTest {
         String sigHex =
                 Bytes.bytesToHex(
                         Pqc.mldsaSign(
-                                "ml-dsa-87", kp[1], Receipts.anchorSignBytes("layer-r1", 42, STATE_ROOT, VSH)));
+                                "ml-dsa-87", kp[1], Receipts.anchorSignBytes("layer-r1", 7, STATE_ROOT, VSH)));
         Transport t =
                 req -> {
                     if (req.url.contains("/qorechain/rdk/v1/rollup/")) {
@@ -46,13 +46,13 @@ class ReceiptBindingTest {
                     if (req.url.contains("/qorechain/rdk/v1/batch/")) {
                         return new Transport.Response(
                                 200,
-                                "{\"batch\":{\"rollup_id\":\"r1\",\"batch_index\":7,\"state_root\":\""
+                                "{\"batch\":{\"rollup_id\":\"r1\",\"batch_index\":7,\"status\":\"finalized\",\"state_root\":\""
                                         + STATE_ROOT + "\"}}");
                     }
                     if (req.url.contains("/qorechain/multilayer/v1/anchors/")) {
                         return new Transport.Response(
                                 200,
-                                "{\"anchors\":[{\"layer_id\":\"layer-r1\",\"layer_height\":42,\"state_root\":\""
+                                "{\"anchors\":[{\"layer_id\":\"layer-r1\",\"layer_height\":7,\"state_root\":\""
                                         + STATE_ROOT + "\",\"validator_set_hash\":\"" + VSH
                                         + "\",\"main_chain_height\":1000,\"anchored_at\":123,"
                                         + "\"pqc_aggregate_signature\":\"" + sigHex

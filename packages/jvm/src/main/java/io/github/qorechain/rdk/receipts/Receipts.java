@@ -143,7 +143,13 @@ public final class Receipts {
         /** The chain's batch carries the receipt's state root. */
         public boolean batchStateRoot;
         /**
-         * An anchor exists on chain that matches every anchor field of the receipt: state root,
+         * The chain's batch is finalized. A submitted or challenged batch can still be rejected and
+         * its index reused, so its receipt is only pending.
+         */
+        public boolean batchFinalized;
+        /**
+         * An anchor exists on chain that is the batch's own anchor (the chain writes a settlement
+         * anchor at layer height = batch index) and matches every anchor field of the receipt: state root,
          * layer height, validator-set hash, signature, Main Chain height, anchor time, transaction
          * count and compressed state proof.
          */
@@ -161,8 +167,16 @@ public final class Receipts {
 
     /** The outcome of verifying a receipt. */
     public static final class ReceiptVerification {
-        /** True only when the receipt was reproduced from live chain state. */
+        /** True only when the receipt was reproduced from live chain state and its batch is finalized. */
         public boolean valid;
+        /**
+         * True when every check passed but the chain has not finalized the batch yet (it is
+         * submitted or challenged): the receipt is not valid until the batch finalizes, and never if
+         * it is rejected. Verify it again after the challenge window.
+         */
+        public boolean pending;
+        /** The batch's status as the chain reported it, once the batch was read. */
+        public String batchStatus;
         /** Which check was actually performed. */
         public ReceiptVerificationMode mode = ReceiptVerificationMode.SIGNATURE_ONLY;
         public final ReceiptChecks checks = new ReceiptChecks();
@@ -363,9 +377,10 @@ public final class Receipts {
 
     /**
      * Build a settlement receipt for {@code rollupId}'s batch {@code batchIndex}: resolve the
-     * rollup's layer, read the batch's state root, and find the state anchor that commits that root
-     * to the Main Chain. Throws if the rollup has no layer, the batch is missing, or no anchor
-     * covers the batch's state root yet.
+     * rollup's layer, read the batch's state root, and find the batch's own state anchor (the one at
+     * layer height {@code batchIndex} that commits that root to the Main Chain). Throws if the
+     * rollup has no layer, the batch is missing or was rejected, or no anchor for the batch covers
+     * its state root yet. A receipt for a batch that is not finalized yet verifies as pending.
      */
     public static SettlementReceipt buildSettlementReceipt(
             RdkClient client, String rollupId, int batchIndex) {
@@ -386,6 +401,10 @@ public final class Receipts {
                             + "\" has no layer_id — it is not anchored to a multilayer layer");
         }
         BatchView batch = rest.getBatch(rollupId, batchIndex);
+        if ("rejected".equals(batch.status)) {
+            throw new RuntimeException(
+                    "batch " + batchIndex + " of rollup \"" + rollupId + "\" was rejected; it has no settlement receipt");
+        }
         String batchStateRootHex =
                 (batch.stateRoot == null || batch.stateRoot.isEmpty())
                         ? ""
@@ -394,7 +413,12 @@ public final class Receipts {
         List<AnchorView> anchors = rest.getAnchors(rollup.layerId);
         AnchorView covering = null;
         for (AnchorView a : anchors) {
-            if (a.stateRoot != null && !a.stateRoot.isEmpty() && a.stateRoot.equals(batchStateRootHex)) {
+            // A settlement anchor's layer height is its batch index: an anchor for another index
+            // with the same root does not cover this batch.
+            if (a.stateRoot != null
+                    && !a.stateRoot.isEmpty()
+                    && a.stateRoot.equals(batchStateRootHex)
+                    && a.layerHeight == batchIndex) {
                 covering = a;
                 break;
             }
@@ -628,8 +652,10 @@ public final class Receipts {
         }
 
         // 2. The chain's batch must carry the receipt's state root (not the receipt's own copy).
+        String batchStatus = "";
         try {
             BatchView batch = rest.getBatch(receipt.rollupId, receipt.batchIndex);
+            batchStatus = batch.status == null ? "" : batch.status;
             String onChainRoot =
                     (batch.stateRoot == null || batch.stateRoot.isEmpty())
                             ? ""
@@ -649,6 +675,11 @@ public final class Receipts {
                     "the chain's batch does not carry the receipt's state root (stateRoot and"
                             + " batchStateRoot)");
         }
+        v.batchStatus = batchStatus;
+        if ("rejected".equals(batchStatus)) {
+            return fail(v, "batch " + receipt.batchIndex + " was rejected by the chain");
+        }
+        v.checks.batchFinalized = "finalized".equals(batchStatus);
 
         // 3. An anchor matching this receipt must actually exist on chain, and agree with it on
         // every anchor field the receipt states. The matched anchor is kept: it, not the receipt,
@@ -659,6 +690,7 @@ public final class Receipts {
             for (AnchorView a : anchors) {
                 if (eq(a.stateRoot, receipt.stateRoot)
                         && a.layerHeight == receipt.layerHeight
+                        && a.layerHeight == receipt.batchIndex
                         && eq(a.pqcSignature, receipt.pqcSignature)) {
                     matched = a;
                     break;
@@ -734,6 +766,17 @@ public final class Receipts {
                             + ", for an anchor at height "
                             + matched.mainChainHeight
                             + ")");
+        }
+        if (!v.checks.batchFinalized) {
+            v.pending = true;
+            return fail(
+                    v,
+                    "batch "
+                            + receipt.batchIndex
+                            + " is "
+                            + (batchStatus.isEmpty() ? "not finalized" : "still \"" + batchStatus + "\"")
+                            + ": the receipt is pending until the chain finalizes it, and void if the"
+                            + " batch is rejected");
         }
         v.valid = true;
         v.reason = null;

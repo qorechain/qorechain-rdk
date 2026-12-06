@@ -536,7 +536,8 @@ function readReceiptFile(path: string): SettlementReceipt {
 const CHECK_LABELS: ReadonlyArray<readonly [keyof ReceiptVerification["checks"], string]> = [
   ["rollupLayerBinding", "rollup belongs to the receipt's layer"],
   ["batchStateRoot", "chain's batch carries the receipt's state root"],
-  ["anchorOnChain", "a matching anchor exists on chain (heights, time, validator set, tx count, proof)"],
+  ["batchFinalized", "chain has finalized the batch (otherwise the receipt is only pending)"],
+  ["anchorOnChain", "the batch's own anchor exists on chain and matches (heights, time, validator set, tx count, proof)"],
   ["creatorAuthority", "creator matches the chain and has a registered key"],
   ["chainBinding", "receipt names the network that was queried"],
   ["pqcSignature", "quantum-safe anchor signature verifies"],

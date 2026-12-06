@@ -36,7 +36,7 @@ describe("anchorSignBytes", () => {
 
 describe("settlement receipts (round-trip, real ML-DSA-87)", () => {
   const layerId = "layer-rollup-1";
-  const layerHeight = 42;
+  const layerHeight = 0; // a settlement anchor sits at layer height = batch index
   const stateRoot = "98d658fb28540a2eca2a8a5930c309a9c37f89979d48d025a72c36a77a74510d";
   const vsh = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
   const creator = "qor1creator0000000000000000000000000000000";
@@ -400,5 +400,103 @@ describe("settlement receipts on a v2 network", () => {
     delete v1.compressedStateProof;
     const v = await verifySettlementReceipt(v1, { client: c });
     expect(v.valid).toBe(true);
+  });
+});
+
+describe("settlement receipts bind to a finalized batch and its own anchor", () => {
+  const layerId = "layer-rollup-1";
+  const stateRoot = "98d658fb28540a2eca2a8a5930c309a9c37f89979d48d025a72c36a77a74510d";
+  const vsh = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
+  const creator = "qor1creator0000000000000000000000000000000";
+  const chainId = "qorechain-diana";
+  const kp = generatePqcKeypair();
+  const b64 = (hex: string): string => bytesToBase64(hexToBytes(hex));
+
+  function anchorAt(height: number) {
+    const sig = pqcSign(
+      kp.secretKey,
+      anchorSignBytesV2({
+        chainId,
+        layerId,
+        layerHeight: height,
+        stateRoot,
+        validatorSetHash: vsh,
+        transactionCount: 7,
+        compressedStateProof: "",
+      }),
+    );
+    return {
+      layer_id: layerId,
+      layer_height: height,
+      state_root: b64(stateRoot),
+      validator_set_hash: b64(vsh),
+      main_chain_height: 7_000_000,
+      anchored_at: 1700000000,
+      pqc_aggregate_signature: bytesToBase64(sig),
+      transaction_count: 7,
+    };
+  }
+
+  function client(status: string, anchorHeights: number[]) {
+    const anchors = anchorHeights.map(anchorAt);
+    const { fetch } = mockFetch((call) => {
+      const u = call.url;
+      if (u.includes("/qorechain/rdk/v1/rollup/")) {
+        return { json: { rollup: { rollup_id: "r", creator, layer_id: layerId, status: "active" } } };
+      }
+      if (u.includes("/qorechain/rdk/v1/batch/")) {
+        const idx = Number(u.split("/").pop());
+        return { json: { batch: { rollup_id: "r", batch_index: idx, state_root: b64(stateRoot), status } } };
+      }
+      if (u.includes("/qorechain/multilayer/v1/anchors/")) {
+        return { json: { anchors } };
+      }
+      if (u.includes("/qorechain/pqc/v1/account/")) {
+        return {
+          json: { account: { address: creator, public_key: bytesToBase64(kp.publicKey), algorithm_name: "ML-DSA-87" } },
+        };
+      }
+      return { json: {} };
+    });
+    return createRdkClient({ network: "testnet", endpoints: { rest: "http://node" }, fetch });
+  }
+
+  it("a receipt for a batch still in its challenge window is pending, not valid", async () => {
+    for (const status of ["submitted", "challenged"]) {
+      const c = client(status, [3]);
+      const receipt = await buildSettlementReceipt(c, "r", 3);
+      const v = await verifySettlementReceipt(receipt, { client: c });
+      expect(v.valid).toBe(false);
+      expect(v.pending).toBe(true);
+      expect(v.batchStatus).toBe(status);
+      expect(v.checks.pqcSignature).toBe(true);
+      expect(v.checks.batchFinalized).toBe(false);
+      expect(v.verifiedReceipt).toBeUndefined();
+    }
+    const done = client("finalized", [3]);
+    const v = await verifySettlementReceipt(await buildSettlementReceipt(done, "r", 3), { client: done });
+    expect(v.valid).toBe(true);
+    expect(v.pending).toBeUndefined();
+    expect(v.checks.batchFinalized).toBe(true);
+  });
+
+  it("a receipt for a rejected batch is never valid, and none is built", async () => {
+    const good = await buildSettlementReceipt(client("finalized", [3]), "r", 3);
+    const c = client("rejected", [3]);
+    const v = await verifySettlementReceipt(good, { client: c });
+    expect(v.valid).toBe(false);
+    expect(v.pending).toBeFalsy();
+    expect(v.reason).toMatch(/rejected/);
+    await expect(buildSettlementReceipt(c, "r", 3)).rejects.toThrow(/rejected/);
+  });
+
+  it("another batch's anchor with the same root does not cover this batch", async () => {
+    // Batch 3 and batch 9 share a state root; only batch 9 is anchored.
+    const c = client("finalized", [9]);
+    await expect(buildSettlementReceipt(c, "r", 3)).rejects.toThrow(/anchor/);
+    const borrowed = { ...(await buildSettlementReceipt(c, "r", 9)), batchIndex: 3 };
+    const v = await verifySettlementReceipt(borrowed, { client: c });
+    expect(v.valid).toBe(false);
+    expect(v.checks.anchorOnChain).toBe(false);
   });
 });

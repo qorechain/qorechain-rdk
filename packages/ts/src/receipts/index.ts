@@ -91,8 +91,20 @@ export type ReceiptVerificationMode = "chain" | "signature-only";
 
 /** The outcome of verifying a receipt. */
 export interface ReceiptVerification {
-  /** True only when the receipt was reproduced from live chain state. */
+  /**
+   * True only when the receipt was reproduced from live chain state and its
+   * batch is finalized.
+   */
   valid: boolean;
+  /**
+   * True when every check passed but the chain has not finalized the batch
+   * yet (it is `submitted` or `challenged`): the receipt is not valid until
+   * the batch finalizes, and is never valid if the batch is rejected. Verify
+   * it again after the challenge window.
+   */
+  pending?: boolean;
+  /** The batch's status as the chain reported it, once the batch was read. */
+  batchStatus?: string;
   /** Which check was actually performed. */
   mode: ReceiptVerificationMode;
   checks: {
@@ -101,8 +113,14 @@ export interface ReceiptVerification {
     /** The chain's batch carries the receipt's state root. */
     batchStateRoot: boolean;
     /**
+     * The chain's batch is finalized. A `submitted` or `challenged` batch can
+     * still be rejected and its index reused, so its receipt is only pending.
+     */
+    batchFinalized: boolean;
+    /**
      * An anchor exists on chain that matches every anchor field of the
-     * receipt: state root, layer height, validator-set hash, signature, Main
+     * receipt and is the batch's own anchor (its layer height is the batch
+     * index, as the chain writes it): state root, layer height, validator-set hash, signature, Main
      * Chain height, anchor time, and (when present) transaction count and
      * compressed state proof.
      */
@@ -139,6 +157,7 @@ export interface ReceiptVerification {
 const NO_CHECKS: ReceiptVerification["checks"] = {
   rollupLayerBinding: false,
   batchStateRoot: false,
+  batchFinalized: false,
   anchorOnChain: false,
   creatorAuthority: false,
   pqcSignature: false,
@@ -312,9 +331,11 @@ function receiptFromParts(
 
 /**
  * Build a settlement receipt for `rollupId`'s batch `batchIndex`: resolve the
- * rollup's layer, read the batch's state root, and find the state anchor that
- * commits that root to the Main Chain. Throws if the rollup has no layer, the
- * batch is missing, or no anchor covers the batch's state root yet.
+ * rollup's layer, read the batch's state root, and find the batch's own state
+ * anchor (the one at layer height `batchIndex` that commits that root to the
+ * Main Chain). Throws if the rollup has no layer, the batch is missing or was
+ * rejected, or no anchor for the batch covers its state root yet. A receipt
+ * for a batch that is not finalized yet verifies as pending.
  */
 export async function buildSettlementReceipt(
   client: RdkClient,
@@ -326,12 +347,20 @@ export async function buildSettlementReceipt(
     throw new Error(`rollup "${rollupId}" has no layer_id — it is not anchored to a multilayer layer`);
   }
   const batch = await client.rest.getBatch(rollupId, batchIndex);
+  if (batch.status === "rejected") {
+    throw new Error(`batch ${batchIndex} of rollup "${rollupId}" was rejected; it has no settlement receipt`);
+  }
   const batchStateRootHex = batch.stateRoot
     ? bytesToHex(decodeWireBytes(batch.stateRoot))
     : "";
 
   const anchors = await client.rest.getAnchors(rollup.layerId);
-  const covering = anchors.find((a) => a.stateRoot && a.stateRoot === batchStateRootHex);
+  // A settlement anchor's layer height is its batch index: an anchor for
+  // another index (a rejected batch's, or an unrelated one with the same root)
+  // does not cover this batch.
+  const covering = anchors.find(
+    (a) => a.stateRoot && a.stateRoot === batchStateRootHex && a.layerHeight === batchIndex,
+  );
   const anchor = covering ?? (await client.rest.getLatestAnchor(rollup.layerId));
   if (!anchor.stateRoot) {
     throw new Error(`no state anchor found for layer "${rollup.layerId}"`);
@@ -563,8 +592,10 @@ export async function verifySettlementReceipt(
   }
 
   // 2. The chain's batch must carry the receipt's state root (not the receipt's own copy).
+  let batchStatus = "";
   try {
     const batch = await rest.getBatch(receipt.rollupId, receipt.batchIndex);
+    batchStatus = batch.status;
     const onChainRoot = batch.stateRoot ? bytesToHex(decodeWireBytes(batch.stateRoot)) : "";
     checks.batchStateRoot =
       onChainRoot !== "" && onChainRoot === receipt.stateRoot && onChainRoot === receipt.batchStateRoot;
@@ -574,9 +605,14 @@ export async function verifySettlementReceipt(
   if (!checks.batchStateRoot) {
     return fail("the chain's batch does not carry the receipt's state root (stateRoot and batchStateRoot)");
   }
+  if (batchStatus === "rejected") {
+    return { ...fail(`batch ${receipt.batchIndex} was rejected by the chain`), batchStatus };
+  }
+  checks.batchFinalized = batchStatus === "finalized";
 
-  // 3. An anchor matching this receipt must actually exist on chain, and agree
-  // with it on every anchor field the receipt states. The matched anchor is
+  // 3. An anchor matching this receipt must actually exist on chain, be the
+  // batch's own anchor (the chain writes a settlement anchor at layer height =
+  // batch index), and agree with it on every anchor field the receipt states. The matched anchor is
   // kept: it, not the receipt, is what step 6 verifies and what is returned.
   let matched: AnchorView | undefined;
   try {
@@ -585,6 +621,7 @@ export async function verifySettlementReceipt(
       (a) =>
         a.stateRoot === receipt.stateRoot &&
         a.layerHeight === receipt.layerHeight &&
+        a.layerHeight === receipt.batchIndex &&
         a.pqcSignature === receipt.pqcSignature,
     );
   } catch (err) {
@@ -638,9 +675,24 @@ export async function verifySettlementReceipt(
     options.client.network.anchorSignV2Height,
   );
   checks.pqcSignature = signatureOver(matched, publicKeyHex, chainId, version);
+  if (checks.pqcSignature && !checks.batchFinalized) {
+    return {
+      valid: false,
+      pending: true,
+      batchStatus,
+      mode: "chain",
+      checks,
+      signBytesVersion: version,
+      anchor: matched,
+      reason:
+        `batch ${receipt.batchIndex} is ${batchStatus ? `still "${batchStatus}"` : "not finalized"}: ` +
+        "the receipt is pending until the chain finalizes it, and void if the batch is rejected",
+    };
+  }
   return checks.pqcSignature
     ? {
         valid: true,
+        batchStatus,
         mode: "chain",
         checks,
         signBytesVersion: version,
@@ -657,6 +709,7 @@ export async function verifySettlementReceipt(
       }
     : {
         valid: false,
+        batchStatus,
         mode: "chain",
         checks,
         signBytesVersion: version,

@@ -117,20 +117,26 @@ Before anything is read from the chain, the receipt's **schema** is checked: a
 refused rather than guessed at, and a version-2 receipt must carry `chainId`,
 `transactionCount` and `compressedStateProof`.
 
-Verification against a `client` then checks **six** things, each read from the
+Verification against a `client` then checks **seven** things, each read from the
 chain rather than from the receipt:
 
 1. **`rollupLayerBinding`** — the chain says this rollup belongs to that layer.
 2. **`batchStateRoot`** — the chain's batch carries the receipt's state root
    (both `stateRoot` and `batchStateRoot`).
-3. **`anchorOnChain`** — an anchor **actually exists on chain** and agrees with
+3. **`batchFinalized`** - the chain has finalized the batch. A receipt for a
+   batch still in its challenge window (`submitted` or `challenged`) comes back
+   with `valid: false` and `pending: true`: verify it again once the window has
+   passed. A receipt for a `rejected` batch is never valid, and none is built.
+4. **`anchorOnChain`** - the batch's **own** anchor (the chain writes a
+   settlement anchor at layer height = batch index) **actually exists on
+   chain** and agrees with
    the receipt on every anchor field: state root, layer height, validator-set
    hash, signature, Main Chain height, anchor time, transaction count and
    compressed state proof. A mismatch names the field.
-4. **`creatorAuthority`** — the signing key is resolved from the chain for the
+5. **`creatorAuthority`** - the signing key is resolved from the chain for the
    rollup's registered creator, never taken from the receipt.
-5. **`chainBinding`** — the receipt names the network you queried.
-6. **`pqcSignature`** — the Dilithium-5 signature over the canonical anchor
+6. **`chainBinding`** - the receipt names the network you queried.
+7. **`pqcSignature`** - the Dilithium-5 signature over the canonical anchor
    message verifies under that key.
 
 So every field of a receipt that verifies is bound to chain state. Still, read

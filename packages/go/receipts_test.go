@@ -50,6 +50,15 @@ func TestMLDSACrossImplVector(t *testing.T) {
 // pqc JSON, encoding wire bytes as base64 to exercise the tolerant decoder.
 func receiptTestServer(t *testing.T, layerID, stateRoot, vsh, creator, pubHex string, sig []byte) *httptest.Server {
 	t.Helper()
+	// A settlement anchor sits at layer height = batch index.
+	return receiptTestServerAt(t, layerID, stateRoot, vsh, creator, pubHex, sig, "finalized", 0)
+}
+
+// receiptTestServerAt serves a batch with the given status (at any index) and
+// one anchor at anchorHeight.
+func receiptTestServerAt(t *testing.T, layerID, stateRoot, vsh, creator, pubHex string, sig []byte,
+	status string, anchorHeight uint64) *httptest.Server {
+	t.Helper()
 	b64 := func(h string) string {
 		b, err := hex.DecodeString(h)
 		if err != nil {
@@ -65,12 +74,13 @@ func receiptTestServer(t *testing.T, layerID, stateRoot, vsh, creator, pubHex st
 		case strings.Contains(p, "/qorechain/rdk/v1/rollup/"):
 			fmt.Fprintf(w, `{"rollup":{"rollup_id":"r","creator":%q,"layer_id":%q,"status":"active"}}`, creator, layerID)
 		case strings.Contains(p, "/qorechain/rdk/v1/batch/"):
-			fmt.Fprintf(w, `{"batch":{"rollup_id":"r","batch_index":0,"state_root":%q,"status":"finalized"}}`, b64(stateRoot))
+			idx := p[strings.LastIndex(p, "/")+1:]
+			fmt.Fprintf(w, `{"batch":{"rollup_id":"r","batch_index":%s,"state_root":%q,"status":%q}}`, idx, b64(stateRoot), status)
 		case strings.Contains(p, "/qorechain/multilayer/v1/anchors/"):
-			fmt.Fprintf(w, `{"anchors":[{"layer_id":%q,"layer_height":42,"state_root":%q,"validator_set_hash":%q,"main_chain_height":100,"anchored_at":1700000000,"pqc_aggregate_signature":%q,"transaction_count":7}]}`,
-				layerID, b64(stateRoot), b64(vsh), base64.StdEncoding.EncodeToString(sig))
+			fmt.Fprintf(w, `{"anchors":[{"layer_id":%q,"layer_height":%d,"state_root":%q,"validator_set_hash":%q,"main_chain_height":100,"anchored_at":1700000000,"pqc_aggregate_signature":%q,"transaction_count":7}]}`,
+				layerID, anchorHeight, b64(stateRoot), b64(vsh), base64.StdEncoding.EncodeToString(sig))
 		case strings.Contains(p, "/qorechain/multilayer/v1/anchor/"):
-			fmt.Fprintf(w, `{"anchor":{"layer_id":%q,"layer_height":42,"state_root":%q,"validator_set_hash":%q}}`, layerID, b64(stateRoot), b64(vsh))
+			fmt.Fprintf(w, `{"anchor":{"layer_id":%q,"layer_height":%d,"state_root":%q,"validator_set_hash":%q}}`, layerID, anchorHeight, b64(stateRoot), b64(vsh))
 		case strings.Contains(p, "/qorechain/pqc/v1/account/"):
 			fmt.Fprintf(w, `{"account":{"address":%q,"public_key":%q,"algorithm_name":"ML-DSA-87","algorithm_id":3}}`,
 				creator, base64.StdEncoding.EncodeToString(pubBytes))
@@ -93,7 +103,7 @@ func TestSettlementReceiptRoundTrip(t *testing.T) {
 		t.Fatalf("keygen: %v", err)
 	}
 	pubHex := hex.EncodeToString(pub)
-	message := AnchorSignBytes(layerID, 42, stateRoot, vsh)
+	message := AnchorSignBytes(layerID, 0, stateRoot, vsh)
 	sig, err := pqc.MLDSA87.Sign(sec, message)
 	if err != nil {
 		t.Fatalf("sign: %v", err)
@@ -168,7 +178,7 @@ func TestSettlementReceiptTamperedSignature(t *testing.T) {
 		t.Fatalf("keygen: %v", err)
 	}
 	pubHex := hex.EncodeToString(pub)
-	message := AnchorSignBytes(layerID, 42, stateRoot, vsh)
+	message := AnchorSignBytes(layerID, 0, stateRoot, vsh)
 	sig, err := pqc.MLDSA87.Sign(sec, message)
 	if err != nil {
 		t.Fatalf("sign: %v", err)

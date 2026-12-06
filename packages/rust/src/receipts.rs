@@ -45,6 +45,9 @@ pub enum ReceiptError {
     /// No state anchor exists for the layer yet.
     #[error("no state anchor found for layer \"{0}\"")]
     NoAnchor(String),
+    /// The chain rejected the batch: it has no settlement receipt.
+    #[error("batch {0} was rejected; it has no settlement receipt")]
+    Rejected(u64),
     /// No anchor commits the batch's state root yet.
     #[error(
         "no anchor commits batch {batch_index}'s state root yet (latest anchored height {latest_height}); the batch may not be anchored to the Main Chain"
@@ -129,8 +132,13 @@ pub struct ReceiptChecks {
     pub rollup_layer_binding: bool,
     /// The chain's batch carries the receipt's state root.
     pub batch_state_root: bool,
-    /// An anchor exists on chain that matches every anchor field of the
-    /// receipt: state root, layer height, validator-set hash, signature, Main
+    /// The chain's batch is finalized. A submitted or challenged batch can
+    /// still be rejected and its index reused, so its receipt is only pending.
+    #[serde(default)]
+    pub batch_finalized: bool,
+    /// An anchor exists on chain that is the batch's own anchor (the chain
+    /// writes a settlement anchor at layer height = batch index) and matches
+    /// every anchor field of the receipt: state root, layer height, validator-set hash, signature, Main
     /// Chain height, anchor time, transaction count and compressed state proof.
     pub anchor_on_chain: bool,
     /// The signing key was resolved from chain, not taken from the receipt.
@@ -146,8 +154,18 @@ pub struct ReceiptChecks {
 /// The outcome of verifying a receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptVerification {
-    /// True only when the receipt was reproduced from live chain state.
+    /// True only when the receipt was reproduced from live chain state and its
+    /// batch is finalized.
     pub valid: bool,
+    /// True when every check passed but the chain has not finalized the batch
+    /// yet (it is submitted or challenged): the receipt is not valid until the
+    /// batch finalizes, and never if it is rejected. Verify it again after the
+    /// challenge window.
+    #[serde(default)]
+    pub pending: bool,
+    /// The batch's status as the chain reported it, once the batch was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_status: Option<String>,
     /// Which check was actually performed.
     pub mode: ReceiptVerificationMode,
     /// The individual checks.
@@ -378,9 +396,11 @@ fn receipt_from_parts(
 }
 
 /// Build a settlement receipt for `rollup_id`'s batch `batch_index`: resolve the
-/// rollup's layer, read the batch's state root, and find the state anchor that
-/// commits that root to the Main Chain. Errors if the rollup has no layer, the
-/// batch is missing, or no anchor covers the batch's state root yet.
+/// rollup's layer, read the batch's state root, and find the batch's own state
+/// anchor (the one at layer height `batch_index` that commits that root to the
+/// Main Chain). Errors if the rollup has no layer, the batch is missing or was
+/// rejected, or no anchor for the batch covers its state root yet. A receipt
+/// for a batch that is not finalized yet verifies as pending.
 pub fn build_settlement_receipt(
     client: &RdkClient,
     rollup_id: &str,
@@ -391,6 +411,9 @@ pub fn build_settlement_receipt(
         return Err(ReceiptError::NoLayer(rollup_id.to_string()));
     }
     let batch = client.rest.get_batch(rollup_id, batch_index)?;
+    if batch.status == "rejected" {
+        return Err(ReceiptError::Rejected(batch_index));
+    }
     let batch_state_root_hex = if batch.state_root.is_empty() {
         String::new()
     } else {
@@ -400,7 +423,13 @@ pub fn build_settlement_receipt(
     let anchors = client.rest.get_anchors(&rollup.layer_id)?;
     let covering = anchors
         .iter()
-        .find(|a| !a.state_root.is_empty() && a.state_root == batch_state_root_hex)
+        // A settlement anchor's layer height is its batch index: an anchor for
+        // another index with the same root does not cover this batch.
+        .find(|a| {
+            !a.state_root.is_empty()
+                && a.state_root == batch_state_root_hex
+                && a.layer_height == batch_index
+        })
         .cloned();
     let anchor = match covering.clone() {
         Some(a) => a,
@@ -515,6 +544,8 @@ pub fn verify_settlement_receipt(
             reason: Some(reason),
             anchor: None,
             verified_receipt: None,
+            pending: false,
+            batch_status: None,
         };
     }
 
@@ -531,6 +562,8 @@ pub fn verify_settlement_receipt(
                 ),
                 anchor: None,
                 verified_receipt: None,
+                pending: false,
+                batch_status: None,
             };
         };
         // Without a client there is no chain to read, so the receipt's own
@@ -568,6 +601,8 @@ pub fn verify_settlement_receipt(
             reason: Some(reason.to_string()),
             anchor: None,
             verified_receipt: None,
+            pending: false,
+            batch_status: None,
         };
     };
 
@@ -579,6 +614,8 @@ pub fn verify_settlement_receipt(
         reason: Some(reason),
         anchor: None,
         verified_receipt: None,
+        pending: false,
+        batch_status: None,
     };
 
     // 1. The rollup must exist on chain and belong to the layer the receipt names.
@@ -636,6 +673,17 @@ pub fn verify_settlement_receipt(
                 .to_string(),
         );
     }
+    let batch_status = batch.status.clone();
+    if batch_status == "rejected" {
+        return ReceiptVerification {
+            batch_status: Some(batch_status),
+            ..fail(
+                checks,
+                format!("batch {} was rejected by the chain", receipt.batch_index),
+            )
+        };
+    }
+    checks.batch_finalized = batch_status == "finalized";
 
     // 3. An anchor matching this receipt must actually exist on chain, and
     // agree with it on every anchor field the receipt states.
@@ -656,6 +704,7 @@ pub fn verify_settlement_receipt(
     let matched = anchors.iter().find(|a| {
         a.state_root == receipt.state_root
             && a.layer_height == receipt.layer_height
+            && a.layer_height == receipt.batch_index
             && a.pqc_signature == receipt.pqc_signature
     });
     let Some(matched) = matched else {
@@ -743,6 +792,29 @@ pub fn verify_settlement_receipt(
             )),
             anchor: Some(matched.clone()),
             verified_receipt: None,
+            pending: false,
+            batch_status: Some(batch_status),
+        };
+    }
+    if !checks.batch_finalized {
+        let state = if batch_status.is_empty() {
+            "not finalized".to_string()
+        } else {
+            format!("still \"{batch_status}\"")
+        };
+        return ReceiptVerification {
+            valid: false,
+            mode: ReceiptVerificationMode::Chain,
+            checks,
+            sign_bytes_version: Some(version),
+            reason: Some(format!(
+                "batch {} is {state}: the receipt is pending until the chain finalizes it, and void if the batch is rejected",
+                receipt.batch_index
+            )),
+            anchor: Some(matched.clone()),
+            verified_receipt: None,
+            pending: true,
+            batch_status: Some(batch_status),
         };
     }
 
@@ -762,5 +834,7 @@ pub fn verify_settlement_receipt(
             &receipt.batch_state_root,
             chain_id,
         )),
+        pending: false,
+        batch_status: Some(batch_status),
     }
 }

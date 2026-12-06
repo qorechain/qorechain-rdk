@@ -26,7 +26,7 @@ func genuineReceipt(t *testing.T) (SettlementReceipt, *RdkClient, func()) {
 	if err != nil {
 		t.Fatalf("keygen: %v", err)
 	}
-	sig, err := pqc.MLDSA87.Sign(sec, AnchorSignBytes(layerID, 42, stateRoot, vsh))
+	sig, err := pqc.MLDSA87.Sign(sec, AnchorSignBytes(layerID, 0, stateRoot, vsh))
 	if err != nil {
 		t.Fatalf("sign: %v", err)
 	}
