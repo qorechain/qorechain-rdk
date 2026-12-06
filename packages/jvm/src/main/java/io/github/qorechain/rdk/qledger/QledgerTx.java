@@ -60,6 +60,12 @@ public final class QledgerTx {
     public final byte[] to;
     /** The {@code qor1} address a withdrawal pays, or {@code null} for a transfer. */
     public final String recipient;
+    /**
+     * A withdrawal's recipient bytes exactly as posted, or {@code null}. Set by {@link #decode}: the
+     * signature covers these bytes, which differ from {@link #recipient} only when they are not
+     * valid UTF-8 (such a withdrawal is a no-op, but its sender is still read).
+     */
+    private final byte[] recipientBytes;
     public final long amount;
     /** Empty for an unsigned transaction. */
     public final byte[] signature;
@@ -73,6 +79,20 @@ public final class QledgerTx {
             String recipient,
             long amount,
             byte[] signature) {
+        this(scheme, publicKey, kind, nonce, to, recipient, null, amount, signature);
+    }
+
+    private QledgerTx(
+            int scheme,
+            byte[] publicKey,
+            int kind,
+            long nonce,
+            byte[] to,
+            String recipient,
+            byte[] recipientBytes,
+            long amount,
+            byte[] signature) {
+        this.recipientBytes = recipientBytes;
         this.scheme = scheme;
         this.publicKey = publicKey;
         this.kind = kind;
@@ -169,7 +189,7 @@ public final class QledgerTx {
             }
             out.writeBytes(t);
         } else if (kind == KIND_WITHDRAW) {
-            byte[] r = utf8(recipient == null ? "" : recipient);
+            byte[] r = recipientBytes();
             if (r.length > 255) {
                 throw new IllegalArgumentException("qledger: recipient too long");
             }
@@ -178,6 +198,19 @@ public final class QledgerTx {
         }
         out.writeBytes(be64(amount));
         return out.toByteArray();
+    }
+
+    /** A withdrawal's recipient bytes as posted (or as {@link #recipient} encodes); a fresh copy. */
+    public byte[] recipientBytes() {
+        if (recipientBytes != null) {
+            return recipientBytes.clone();
+        }
+        return utf8(recipient == null ? "" : recipient);
+    }
+
+    /** Whether a withdrawal's posted recipient bytes are exactly the UTF-8 of {@link #recipient}. */
+    public boolean recipientIsUtf8() {
+        return recipientBytes == null || Arrays.equals(recipientBytes, utf8(recipient == null ? "" : recipient));
     }
 
     /** The transaction as posted. */
@@ -250,7 +283,8 @@ public final class QledgerTx {
     public static QledgerTx sign(String chainId, String rollupId, byte[] secretKey, QledgerTx tx) {
         byte[] msg = signingMessage(chainId, rollupId, tx.unsigned());
         byte[] sig = mldsaSign(secretKey, msg);
-        return new QledgerTx(tx.scheme, tx.publicKey, tx.kind, tx.nonce, tx.to, tx.recipient, tx.amount, sig);
+        return new QledgerTx(
+                tx.scheme, tx.publicKey, tx.kind, tx.nonce, tx.to, tx.recipient, tx.recipientBytes, tx.amount, sig);
     }
 
     /** Parse a posted payload; {@code null} for anything that is not exactly one well-formed transaction. */
@@ -271,6 +305,7 @@ public final class QledgerTx {
         p += 8;
         byte[] to = null;
         String recipient = null;
+        byte[] recipientBytes = null;
         if (kind == KIND_TRANSFER) {
             if (b.length < p + 32) {
                 return null;
@@ -286,7 +321,9 @@ public final class QledgerTx {
             if (n == 0 || n > MAX_RECIPIENT_LEN || b.length < p + n) {
                 return null;
             }
-            recipient = new String(b, p, n, StandardCharsets.UTF_8);
+            // Keep the bytes: the signature covers them, and a lossy decode would not re-encode.
+            recipientBytes = Arrays.copyOfRange(b, p, p + n);
+            recipient = new String(recipientBytes, StandardCharsets.UTF_8);
             p += n;
         } else {
             return null;
@@ -296,7 +333,16 @@ public final class QledgerTx {
         }
         long amount = buf.getLong(p);
         p += 8;
-        return new QledgerTx(SCHEME_MLDSA44, publicKey, kind, nonce, to, recipient, amount, Arrays.copyOfRange(b, p, b.length));
+        return new QledgerTx(
+                SCHEME_MLDSA44,
+                publicKey,
+                kind,
+                nonce,
+                to,
+                recipient,
+                recipientBytes,
+                amount,
+                Arrays.copyOfRange(b, p, b.length));
     }
 
     /** Whether this transaction carries a valid signature for {@code chainId} / {@code rollupId}. */

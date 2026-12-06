@@ -229,6 +229,42 @@ class QledgerTest {
     }
 
     @Test
+    void aWithdrawalToNonUtf8RecipientBytesVerifiesIsANoOpAndStillOpensItsSender() {
+        QledgerTx.Keypair a = QledgerTx.keypairFromSeed(h(Q.accounts.get(0).seed));
+        // A withdrawal whose 5 recipient bytes are not valid UTF-8, signed over those exact bytes.
+        byte[] odd = {0x71, 0x6f, 0x72, (byte) 0xff, (byte) 0xfe};
+        byte[] unsigned =
+                new QledgerTx(QledgerTx.SCHEME_MLDSA44, a.publicKey, QledgerTx.KIND_WITHDRAW, 2, null, "abcde", 1, null)
+                        .unsigned();
+        int at = 2 + QledgerTx.MLDSA44_PUBLIC_KEY_SIZE + 1 + 8 + 1;
+        System.arraycopy(odd, 0, unsigned, at, odd.length);
+        byte[] shell = Arrays.copyOf(unsigned, unsigned.length + QledgerTx.MLDSA44_SIGNATURE_SIZE);
+        QledgerTx tx = QledgerTx.sign(Q.chainId, Q.rollupId, a.secretKey, QledgerTx.decode(shell));
+        byte[] posted = tx.encode();
+        assertArrayEquals(unsigned, tx.unsigned());
+
+        QledgerTx parsed = QledgerTx.decode(posted);
+        assertNotNull(parsed);
+        assertArrayEquals(posted, parsed.encode());
+        assertArrayEquals(odd, parsed.recipientBytes());
+        assertFalse(parsed.recipientIsUtf8());
+        assertTrue(parsed.verify(Q.chainId, Q.rollupId));
+
+        QledgerLedger parent = new QledgerLedger();
+        QledgerExec.execute(Q.chainId, Q.rollupId, parent, ENTRIES.subList(0, 3));
+        String before = hex(parent.root());
+        List<QledgerEntry> batch = List.of(new QledgerEntry(999, "qor1alice", posted));
+        QledgerFraud.Built built = QledgerFraud.build(Q.chainId, Q.rollupId, parent, new byte[0], batch);
+        assertEquals(before, hex(built.honest.stateRoot));
+        assertTrue(built.honest.withdrawals.isEmpty());
+        List<String> ids = new ArrayList<>();
+        for (QledgerWitness w : QledgerFraud.decode(built.proof).witnesses) {
+            ids.add(hex(w.id));
+        }
+        assertTrue(ids.contains(Q.accounts.get(0).id), "the sender is opened, as the chain reads it");
+    }
+
+    @Test
     void canonicalRecipientsAndDepositPayloads() {
         assertTrue(QledgerExec.isCanonicalQorAddress(Q.recipient));
         assertFalse(QledgerExec.isCanonicalQorAddress(Q.recipient.toUpperCase()));

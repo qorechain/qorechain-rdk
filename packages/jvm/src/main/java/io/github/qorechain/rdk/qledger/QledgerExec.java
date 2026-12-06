@@ -103,7 +103,8 @@ public final class QledgerExec {
                 state.set(to, t.balance + tx.amount, t.nonce);
             } else if (tx.kind == QledgerTx.KIND_WITHDRAW) {
                 // Amounts above the largest int64 are refused (the signed bit is set).
-                if (tx.amount < 0 || !isCanonicalQorAddress(tx.recipient)) {
+                // Recipient bytes that are not valid UTF-8 are a no-op, after the sender is read.
+                if (tx.amount < 0 || !tx.recipientIsUtf8() || !isCanonicalQorAddress(tx.recipient)) {
                     continue;
                 }
                 long next = state.get(COUNTER_ID).balance;
