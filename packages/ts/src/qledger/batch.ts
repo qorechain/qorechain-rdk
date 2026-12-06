@@ -140,10 +140,18 @@ const GROUP_EXECUTING_TYPE_URLS = new Set(["/cosmos.group.v1.MsgExec", "/cosmos.
 /**
  * How deep (in JSON levels) the payload search looks into a transaction's
  * messages. Each authz `MsgExec` or group proposal level adds two, and the
- * chain decodes at most 10 levels of nested messages, so no transaction it
- * executed comes near this; anything deeper is refused, never skipped.
+ * chain decodes at most 10 levels of nested messages, so no message it
+ * executed comes near this. Anything deeper is not a message the chain ran:
+ * the search stops there instead of failing the whole transaction.
  */
 export const QLEDGER_MAX_MESSAGE_JSON_DEPTH = 64;
+
+/**
+ * Most x/group proposals followed from one transaction (a proposal can
+ * execute another). Each is read once; past this the search stops, and a post
+ * it did not reach is reported as unreadable.
+ */
+export const QLEDGER_MAX_GROUP_PROPOSALS_PER_TX = 256;
 
 /** What a transaction's messages carry, at any nesting depth. */
 export interface PostedPayloads {
@@ -153,26 +161,38 @@ export interface PostedPayloads {
   groupProposals: Set<string>;
 }
 
+/** Whether `node` is a packed message (an `Any`: an object carrying `@type`). */
+function isAnyMessage(node: unknown): node is RawRecord {
+  return node !== null && typeof node === "object" && !Array.isArray(node) && typeof (node as RawRecord)["@type"] === "string";
+}
+
 /**
  * Collect every `MsgPostRollupData` payload in `messages` (a transaction's
  * `body.messages` as the REST gateway returns them), looking inside every
- * wrapper the chain executes on someone's behalf: authz `MsgExec` (nested to
- * any depth), x/group `MsgSubmitProposal`, and any other message that carries
- * messages. Payloads are keyed by data hash, so a payload found anywhere is
- * the one the chain committed to whenever its hash matches the event.
+ * wrapper the chain executes on someone's behalf: authz `MsgExec` (nested),
+ * x/group `MsgSubmitProposal`, and any other message that carries messages.
+ * Payloads are keyed by data hash, so a payload found anywhere is the one the
+ * chain committed to whenever its hash matches the event.
+ *
+ * Only message containers are walked: a field holding a packed message or a
+ * list of them. Other JSON (a contract's `msg`, say) is never entered, and a
+ * container nested past {@link QLEDGER_MAX_MESSAGE_JSON_DEPTH} is left
+ * unread, so no content of one message can make the search fail.
  */
 export function collectPostedPayloads(messages: unknown, into?: PostedPayloads): PostedPayloads {
   const out = into ?? { payloads: new Map<string, Uint8Array>(), groupProposals: new Set<string>() };
-  const walk = (node: unknown, depth: number): void => {
-    if (depth > QLEDGER_MAX_MESSAGE_JSON_DEPTH) {
-      throw new Error(`qledger: transaction messages nest deeper than ${QLEDGER_MAX_MESSAGE_JSON_DEPTH} levels`);
+  // Breadth first over packed messages, with their JSON depth.
+  const queue: Array<[RawRecord, number]> = [];
+  const enqueue = (value: unknown, depth: number): void => {
+    if (isAnyMessage(value)) {
+      if (depth + 1 <= QLEDGER_MAX_MESSAGE_JSON_DEPTH) queue.push([value, depth + 1]);
+    } else if (Array.isArray(value) && depth + 2 <= QLEDGER_MAX_MESSAGE_JSON_DEPTH) {
+      for (const x of value) if (isAnyMessage(x)) queue.push([x, depth + 2]);
     }
-    if (Array.isArray(node)) {
-      for (const x of node) walk(x, depth + 1);
-      return;
-    }
-    if (node === null || typeof node !== "object") return;
-    const rec = node as RawRecord;
+  };
+  enqueue(messages, -1);
+  for (let i = 0; i < queue.length; i++) {
+    const [rec, depth] = queue[i]!;
     const type = rec["@type"];
     if (type === POST_TYPE_URL && typeof rec.data === "string") {
       let data: Uint8Array | undefined;
@@ -187,10 +207,9 @@ export function collectPostedPayloads(messages: unknown, into?: PostedPayloads):
       out.groupProposals.add(String(rec.proposal_id));
     }
     for (const [k, v] of Object.entries(rec)) {
-      if (k !== "@type") walk(v, depth + 1);
+      if (k !== "@type") enqueue(v, depth);
     }
-  };
-  walk(messages, 0);
+  }
   return out;
 }
 
@@ -238,8 +257,15 @@ export async function fetchQledgerEntries(
       if (seq <= from || seq > to) continue;
       const hash = (a.data_hash ?? "").replace(/^0x/, "").toLowerCase();
       if (!found.payloads.has(hash) && !proposalsRead) {
-        // The post ran inside a group proposal executed by this transaction.
-        for (const id of found.groupProposals) {
+        // The post ran inside a group proposal executed by this transaction,
+        // possibly one executed by another such proposal: follow them all,
+        // breadth first, each once.
+        const seen = new Set<string>();
+        const queue = [...found.groupProposals];
+        while (queue.length > 0 && seen.size < QLEDGER_MAX_GROUP_PROPOSALS_PER_TX) {
+          const id = queue.shift()!;
+          if (seen.has(id)) continue;
+          seen.add(id);
           let p = proposalCache.get(id);
           if (!p) {
             p = { payloads: new Map(), groupProposals: new Set() };
@@ -247,6 +273,7 @@ export async function fetchQledgerEntries(
             proposalCache.set(id, p);
           }
           for (const [h, d] of p.payloads) found.payloads.set(h, d);
+          for (const next of p.groupProposals) if (!seen.has(next)) queue.push(next);
         }
         proposalsRead = true;
       }

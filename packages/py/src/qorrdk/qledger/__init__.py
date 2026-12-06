@@ -63,6 +63,7 @@ from .fraud import (
 )
 from .batch import (
     QLEDGER_MAX_MESSAGE_JSON_DEPTH,
+    QLEDGER_MAX_GROUP_PROPOSALS_PER_TX,
     PostedPayloads,
     collect_posted_payloads,
     QLEDGER_CHECKPOINT_INTERVAL,
@@ -133,6 +134,7 @@ __all__ = [
     "choose_qledger_batch_end",
     "fetch_qledger_entries",
     "QLEDGER_MAX_MESSAGE_JSON_DEPTH",
+    "QLEDGER_MAX_GROUP_PROPOSALS_PER_TX",
     "PostedPayloads",
     "collect_posted_payloads",
     "is_http_not_found",

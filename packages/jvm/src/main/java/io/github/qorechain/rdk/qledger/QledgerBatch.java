@@ -239,10 +239,17 @@ public final class QledgerBatch {
     /**
      * How deep (in JSON levels) the payload search looks into a transaction's messages. Each authz
      * {@code MsgExec} or group proposal level adds two, and the chain decodes at most 10 levels of
-     * nested messages, so no transaction it executed comes near this; anything deeper is refused,
-     * never skipped.
+     * nested messages, so no message it executed comes near this. Anything deeper is not a message
+     * the chain ran: the search stops there instead of failing the whole transaction.
      */
     public static final int MAX_MESSAGE_JSON_DEPTH = 64;
+
+    /**
+     * Most x/group proposals followed from one transaction (a proposal can execute another). Each
+     * is read once; past this the search stops, and a post it did not reach is reported as
+     * unreadable.
+     */
+    public static final int MAX_GROUP_PROPOSALS_PER_TX = 256;
 
     private static final String POST_TYPE_URL = "/qorechain.rdk.v1.MsgPostRollupData";
 
@@ -264,35 +271,48 @@ public final class QledgerBatch {
     /**
      * Add every {@code MsgPostRollupData} payload in {@code messages} (a transaction's {@code
      * body.messages} as the REST gateway returns them) to {@code into}, looking inside every
-     * wrapper the chain executes on someone's behalf: authz {@code MsgExec} (nested to any depth),
-     * x/group {@code MsgSubmitProposal}, and any other message that carries messages. Payloads are
-     * keyed by data hash, so a payload found anywhere is the one the chain committed to whenever
-     * its hash matches the event.
+     * wrapper the chain executes on someone's behalf: authz {@code MsgExec} (nested), x/group
+     * {@code MsgSubmitProposal}, and any other message that carries messages. Payloads are keyed by
+     * data hash, so a payload found anywhere is the one the chain committed to whenever its hash
+     * matches the event.
      *
-     * @throws IllegalStateException when the messages nest deeper than {@link
-     *     #MAX_MESSAGE_JSON_DEPTH}
+     * <p>Only message containers are walked: a field holding a packed message (an object with
+     * {@code @type}) or a list of them. Other JSON (a contract's {@code msg}, say) is never
+     * entered, and a container nested past {@link #MAX_MESSAGE_JSON_DEPTH} is left unread, so no
+     * content of one message can make the search fail.
      */
     public static PostedPayloads collectPostedPayloads(Object messages, PostedPayloads into) {
         PostedPayloads out = into != null ? into : new PostedPayloads();
-        walk(messages, 0, out);
+        // Breadth first over packed messages, each with its JSON depth.
+        List<Map.Entry<Map<?, ?>, Integer>> queue = new ArrayList<>();
+        enqueue(messages, 0, queue);
+        for (int i = 0; i < queue.size(); i++) {
+            visit(queue.get(i).getKey(), queue.get(i).getValue(), out, queue);
+        }
         return out;
     }
 
-    private static void walk(Object node, int depth, PostedPayloads out) {
-        if (depth > MAX_MESSAGE_JSON_DEPTH) {
-            throw new IllegalStateException(
-                    "qledger: transaction messages nest deeper than " + MAX_MESSAGE_JSON_DEPTH + " levels");
-        }
-        if (node instanceof List) {
-            for (Object x : (List<?>) node) {
-                walk(x, depth + 1, out);
+    private static boolean isAnyMessage(Object v) {
+        return v instanceof Map && ((Map<?, ?>) v).get("@type") instanceof String;
+    }
+
+    /** Queue {@code value} (at JSON depth {@code depth}) when it is a packed message or a list of them. */
+    private static void enqueue(Object value, int depth, List<Map.Entry<Map<?, ?>, Integer>> queue) {
+        if (isAnyMessage(value)) {
+            if (depth <= MAX_MESSAGE_JSON_DEPTH) {
+                queue.add(Map.entry((Map<?, ?>) value, depth));
             }
-            return;
+        } else if (value instanceof List && depth < MAX_MESSAGE_JSON_DEPTH) {
+            for (Object x : (List<?>) value) {
+                if (isAnyMessage(x)) {
+                    queue.add(Map.entry((Map<?, ?>) x, depth + 1));
+                }
+            }
         }
-        if (!(node instanceof Map)) {
-            return;
-        }
-        Map<?, ?> m = (Map<?, ?>) node;
+    }
+
+    private static void visit(
+            Map<?, ?> m, int depth, PostedPayloads out, List<Map.Entry<Map<?, ?>, Integer>> queue) {
         Object type = m.get("@type");
         if (POST_TYPE_URL.equals(type) && m.get("data") instanceof String) {
             try {
@@ -307,7 +327,7 @@ public final class QledgerBatch {
         }
         for (Map.Entry<?, ?> e : m.entrySet()) {
             if (!"@type".equals(e.getKey())) {
-                walk(e.getValue(), depth + 1, out);
+                enqueue(e.getValue(), depth + 1, queue);
             }
         }
     }
@@ -379,8 +399,16 @@ public final class QledgerBatch {
                 String poster = a.getOrDefault("poster", "");
                 String dataHash = a.getOrDefault("data_hash", "").replaceFirst("^0[xX]", "").toLowerCase();
                 if (!found.payloads.containsKey(dataHash) && !proposalsRead) {
-                    // The post ran inside a group proposal executed by this transaction.
-                    for (String id : found.groupProposals) {
+                    // The post ran inside a group proposal executed by this transaction, possibly
+                    // one executed by another such proposal: follow them all, breadth first, each
+                    // once.
+                    java.util.Set<String> seen = new java.util.HashSet<>();
+                    java.util.ArrayDeque<String> pending = new java.util.ArrayDeque<>(found.groupProposals);
+                    while (!pending.isEmpty() && seen.size() < MAX_GROUP_PROPOSALS_PER_TX) {
+                        String id = pending.poll();
+                        if (!seen.add(id)) {
+                            continue;
+                        }
                         PostedPayloads p = proposalCache.get(id);
                         if (p == null) {
                             p = new PostedPayloads();
@@ -388,6 +416,11 @@ public final class QledgerBatch {
                             proposalCache.put(id, p);
                         }
                         found.payloads.putAll(p.payloads);
+                        for (String next : p.groupProposals) {
+                            if (!seen.contains(next)) {
+                                pending.add(next);
+                            }
+                        }
                     }
                     proposalsRead = true;
                 }

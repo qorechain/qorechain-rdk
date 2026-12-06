@@ -25,6 +25,8 @@ const (
 	shapeMixed      wrapShape = "mixed"
 	shapeGroupTry   wrapShape = "group-try"
 	shapeGroupLater wrapShape = "group-later"
+	shapeGroupHops  wrapShape = "group-two-hops"
+	shapeDeepJSON   wrapShape = "deep-contract"
 	shapeLost       wrapShape = "lost"
 )
 
@@ -137,6 +139,32 @@ func newWrapNode(t *testing.T, env QledgerEnv, shape wrapShape, raw []QledgerEnt
 					"@type": "/cosmos.group.v1.MsgSubmitProposal", "group_policy_address": "qor1policy",
 					"proposers": []any{"qor1member"}, "messages": []any{post}})}}}, "events": []any{}})
 			n.posts = append(n.posts, tx(map[string]any{"@type": "/cosmos.group.v1.MsgExec", "proposal_id": id, "executor": "qor1member"}))
+		case shapeGroupHops:
+			// Proposal B holds the post; proposal A executes B; this transaction executes A.
+			a, b := strconv.Itoa(300+i+1), strconv.Itoa(400+i+1)
+			submit := func(id string, msgs ...any) {
+				n.submits[id] = append(n.submits[id], map[string]any{"height": strconv.FormatUint(e.Height-1, 10), "txhash": "S" + id,
+					"tx": map[string]any{"body": map[string]any{"messages": []any{map[string]any{
+						"@type": "/cosmos.group.v1.MsgSubmitProposal", "group_policy_address": "qor1policy",
+						"proposers": []any{"qor1member"}, "messages": msgs}}}}, "events": []any{}})
+			}
+			submit(b, post)
+			submit(a, map[string]any{"@type": "/cosmos.group.v1.MsgExec", "proposal_id": b, "executor": "qor1policy"})
+			n.posts = append(n.posts, tx(map[string]any{"@type": "/cosmos.group.v1.MsgExec", "proposal_id": a, "executor": "qor1member"}))
+		case shapeDeepJSON:
+			// The post sits next to contract calls whose JSON messages nest far past any bound.
+			deep := any("x")
+			for k := 0; k < 500; k++ {
+				deep = map[string]any{"a": deep}
+			}
+			deepAny := map[string]any{"@type": "/x.y", "v": 1}
+			for k := 0; k < 200; k++ {
+				deepAny = map[string]any{"@type": "/x.y", "inner": deepAny}
+			}
+			n.posts = append(n.posts, tx(
+				map[string]any{"@type": "/cosmwasm.wasm.v1.MsgExecuteContract", "sender": "qor1s", "contract": "qor1c", "msg": deep},
+				post,
+				map[string]any{"@type": "/cosmwasm.wasm.v1.MsgExecuteContract", "sender": "qor1s", "contract": "qor1c", "msg": deepAny}))
 		case shapeLost:
 			// The event is there, the bytes are not (a contract or governance post).
 			n.posts = append(n.posts, tx(map[string]any{"@type": "/cosmwasm.wasm.v1.MsgExecuteContract", "sender": "qor1s",
@@ -192,7 +220,7 @@ func (n *wrapNode) rest(t *testing.T) *RestClient {
 
 func TestFetchQledgerEntriesThroughWrappers(t *testing.T) {
 	_, env, entries := loadQledger(t)
-	for _, shape := range []wrapShape{shapeTop, shapeExec, shapeNested, shapeMixed, shapeGroupTry, shapeGroupLater} {
+	for _, shape := range []wrapShape{shapeTop, shapeExec, shapeNested, shapeMixed, shapeGroupTry, shapeGroupLater, shapeGroupHops, shapeDeepJSON} {
 		t.Run(string(shape), func(t *testing.T) {
 			node := newWrapNode(t, env, shape, entries)
 			got, err := FetchQledgerEntries(context.Background(), node.rest(t),
@@ -260,8 +288,21 @@ func TestCollectPostedPayloads(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		deep = wrapExec(deep)
 	}
-	if err := CollectPostedPayloads([]any{deep}, NewPostedPayloads()); err == nil || !strings.Contains(err.Error(), "nest deeper") {
-		t.Errorf("messages nested past the bound: %v", err)
+	// Nested past the bound: left unread, and the rest of the transaction is still read.
+	got := NewPostedPayloads()
+	if err := CollectPostedPayloads([]any{deep, wrapPost(env, posts[1])}, got); err != nil {
+		t.Fatalf("messages nested past the bound: %v", err)
+	}
+	if _, ok := got.Payloads[BytesToHex(PostedDataHash(posts[1].Payload))]; len(got.Payloads) != 1 || !ok {
+		t.Errorf("messages nested past the bound: %d payloads", len(got.Payloads))
+	}
+
+	// A post-shaped object inside a contract's JSON message is not a message the chain ran.
+	inContract := NewPostedPayloads()
+	_ = CollectPostedPayloads([]any{map[string]any{"@type": "/cosmwasm.wasm.v1.MsgExecuteContract",
+		"msg": map[string]any{"wrapped": wrapPost(env, posts[0])}}}, inContract)
+	if len(inContract.Payloads) != 0 {
+		t.Error("walked into a contract's JSON message")
 	}
 }
 

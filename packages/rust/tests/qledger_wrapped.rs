@@ -44,6 +44,8 @@ enum Shape {
     Mixed,
     GroupTry,
     GroupLater,
+    GroupTwoHops,
+    DeepContract,
     Lost,
 }
 
@@ -205,6 +207,42 @@ fn node(shape: Shape) -> (Arc<Node>, Vec<QledgerEntry>, String, String) {
                 })]);
                 posts.push(tx(vec![json!({ "@type": "/cosmos.group.v1.MsgExec", "proposal_id": id, "executor": "qor1member" })]));
             }
+            Shape::GroupTwoHops => {
+                // Proposal B holds the post; proposal A executes B; this transaction executes A.
+                let (a, b) = ((300 + i + 1).to_string(), (400 + i + 1).to_string());
+                let submit = |id: &str, msgs: Vec<Value>| {
+                    vec![json!({
+                        "height": (e.height - 1).to_string(), "txhash": format!("S{id}"), "events": [],
+                        "tx": { "body": { "messages": [json!({
+                            "@type": "/cosmos.group.v1.MsgSubmitProposal", "group_policy_address": "qor1policy",
+                            "proposers": ["qor1member"], "messages": msgs,
+                        })] } },
+                    })]
+                };
+                submits.insert(b.clone(), submit(&b, vec![post]));
+                submits.insert(
+                    a.clone(),
+                    submit(&a, vec![json!({ "@type": "/cosmos.group.v1.MsgExec", "proposal_id": b, "executor": "qor1policy" })]),
+                );
+                posts.push(tx(vec![json!({ "@type": "/cosmos.group.v1.MsgExec", "proposal_id": a, "executor": "qor1member" })]));
+            }
+            Shape::DeepContract => {
+                // The post sits next to contract calls whose JSON messages nest past the
+                // search bound (kept under the JSON parser's own nesting limit).
+                let mut deep = json!("x");
+                for _ in 0..100 {
+                    deep = json!({ "a": deep });
+                }
+                let mut deep_any = json!({ "@type": "/x.y", "v": 1 });
+                for _ in 0..80 {
+                    deep_any = json!({ "@type": "/x.y", "inner": deep_any });
+                }
+                posts.push(tx(vec![
+                    json!({ "@type": "/cosmwasm.wasm.v1.MsgExecuteContract", "sender": "qor1s", "contract": "qor1c", "msg": deep }),
+                    post,
+                    json!({ "@type": "/cosmwasm.wasm.v1.MsgExecuteContract", "sender": "qor1s", "contract": "qor1c", "msg": deep_any }),
+                ]));
+            }
             Shape::Lost => posts.push(tx(vec![json!({
                 // The event is there, the bytes are not (a contract or governance post).
                 "@type": "/cosmwasm.wasm.v1.MsgExecuteContract", "sender": "qor1s", "contract": "qor1c", "msg": {},
@@ -258,6 +296,8 @@ fn finds_posts_through_every_wrapper() {
         Shape::Mixed,
         Shape::GroupTry,
         Shape::GroupLater,
+        Shape::GroupTwoHops,
+        Shape::DeepContract,
     ] {
         let (got, want, _, _) = read(shape);
         assert_eq!(
@@ -317,8 +357,22 @@ fn matches_every_post_of_a_mixed_transaction_and_bounds_nesting() {
     for _ in 0..40 {
         deep = exec(vec![deep]);
     }
-    let e = collect_posted_payloads(&json!([deep]), &mut PostedPayloads::default()).unwrap_err();
-    assert!(e.to_string().contains("nest deeper"), "{e}");
+    // Nested past the bound: left unread, and the rest of the transaction is still read.
+    let mut got = PostedPayloads::default();
+    collect_posted_payloads(&json!([deep, post_msg(rollup, &posts[1])]), &mut got).unwrap();
+    assert_eq!(got.payloads.len(), 1);
+    assert!(got
+        .payloads
+        .contains_key(&hex::encode(posted_data_hash(&posts[1].payload))));
+
+    // A post-shaped object inside a contract's JSON message is not a message the chain ran.
+    let mut in_contract = PostedPayloads::default();
+    collect_posted_payloads(
+        &json!([{ "@type": "/cosmwasm.wasm.v1.MsgExecuteContract", "msg": { "wrapped": post_msg(rollup, &posts[0]) } }]),
+        &mut in_contract,
+    )
+    .unwrap();
+    assert!(in_contract.payloads.is_empty());
 }
 
 struct Endless;

@@ -236,9 +236,15 @@ fn norm_hex(s: &str) -> String {
 
 /// How deep (in JSON levels) the payload search looks into a transaction's
 /// messages. Each authz `MsgExec` or group proposal level adds two, and the
-/// chain decodes at most 10 levels of nested messages, so no transaction it
-/// executed comes near this; anything deeper is refused, never skipped.
+/// chain decodes at most 10 levels of nested messages, so no message it
+/// executed comes near this. Anything deeper is not a message the chain ran:
+/// the search stops there instead of failing the whole transaction.
 pub const QLEDGER_MAX_MESSAGE_JSON_DEPTH: usize = 64;
+
+/// Most x/group proposals followed from one transaction (a proposal can
+/// execute another). Each is read once; past this the search stops, and a
+/// post it did not reach is reported as unreadable.
+pub const QLEDGER_MAX_GROUP_PROPOSALS_PER_TX: usize = 256;
 
 const POST_TYPE_URL: &str = "/qorechain.rdk.v1.MsgPostRollupData";
 /// x/group messages that can execute a proposal, so run its messages in their
@@ -259,57 +265,71 @@ pub struct PostedPayloads {
 /// Add every `MsgPostRollupData` payload in `messages` (a transaction's
 /// `body.messages` as the REST gateway returns them) to `into`, looking inside
 /// every wrapper the chain executes on someone's behalf: authz `MsgExec`
-/// (nested to any depth), x/group `MsgSubmitProposal`, and any other message
-/// that carries messages. Payloads are keyed by data hash, so a payload found
-/// anywhere is the one the chain committed to whenever its hash matches the
-/// event.
+/// (nested), x/group `MsgSubmitProposal`, and any other message that carries
+/// messages. Payloads are keyed by data hash, so a payload found anywhere is
+/// the one the chain committed to whenever its hash matches the event.
+///
+/// Only message containers are walked: a field holding a packed message (an
+/// object with `@type`) or a list of them. Other JSON (a contract's `msg`,
+/// say) is never entered, and a container nested past
+/// [`QLEDGER_MAX_MESSAGE_JSON_DEPTH`] is left unread, so no content of one
+/// message can make the search fail. Always `Ok`; the `Result` is kept for
+/// compatibility.
 pub fn collect_posted_payloads(
     messages: &Value,
     into: &mut PostedPayloads,
 ) -> Result<(), QledgerError> {
-    fn walk(node: &Value, depth: usize, into: &mut PostedPayloads) -> Result<(), QledgerError> {
-        if depth > QLEDGER_MAX_MESSAGE_JSON_DEPTH {
-            return Err(QledgerError::Fetch(format!(
-                "transaction messages nest deeper than {QLEDGER_MAX_MESSAGE_JSON_DEPTH} levels"
-            )));
-        }
-        match node {
-            Value::Array(items) => {
-                for x in items {
-                    walk(x, depth + 1, into)?;
-                }
-            }
-            Value::Object(map) => {
-                let typ = map.get("@type").and_then(Value::as_str).unwrap_or("");
-                if typ == POST_TYPE_URL {
-                    if let Some(Ok(data)) =
-                        map.get("data").and_then(Value::as_str).map(base64_to_bytes)
-                    {
-                        into.payloads
-                            .insert(hex::encode(posted_data_hash(&data)), data);
-                    }
-                }
-                if GROUP_EXECUTING_TYPE_URLS.contains(&typ) {
-                    let id = match map.get("proposal_id") {
-                        Some(Value::String(s)) => Some(s.clone()),
-                        Some(Value::Number(n)) => Some(n.to_string()),
-                        _ => None,
-                    };
-                    if let Some(id) = id {
-                        into.group_proposals.insert(id);
-                    }
-                }
-                for (k, v) in map {
-                    if k != "@type" {
-                        walk(v, depth + 1, into)?;
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
+    fn is_any(v: &Value) -> bool {
+        v.get("@type").and_then(Value::as_str).is_some() && v.is_object()
     }
-    walk(messages, 0, into)
+    // Breadth first over packed messages, each with its JSON depth: `value`
+    // sits at `depth`, the items of a list one level below it.
+    fn enqueue<'a>(value: &'a Value, depth: usize, queue: &mut Vec<(&'a Value, usize)>) {
+        if is_any(value) {
+            if depth <= QLEDGER_MAX_MESSAGE_JSON_DEPTH {
+                queue.push((value, depth));
+            }
+        } else if let Value::Array(items) = value {
+            if depth < QLEDGER_MAX_MESSAGE_JSON_DEPTH {
+                for x in items.iter().filter(|x| is_any(x)) {
+                    queue.push((x, depth + 1));
+                }
+            }
+        }
+    }
+    let mut queue: Vec<(&Value, usize)> = Vec::new();
+    enqueue(messages, 0, &mut queue);
+    let mut i = 0;
+    while i < queue.len() {
+        let (node, depth) = queue[i];
+        i += 1;
+        if let Value::Object(map) = node {
+            let typ = map.get("@type").and_then(Value::as_str).unwrap_or("");
+            if typ == POST_TYPE_URL {
+                if let Some(Ok(data)) = map.get("data").and_then(Value::as_str).map(base64_to_bytes)
+                {
+                    into.payloads
+                        .insert(hex::encode(posted_data_hash(&data)), data);
+                }
+            }
+            if GROUP_EXECUTING_TYPE_URLS.contains(&typ) {
+                let id = match map.get("proposal_id") {
+                    Some(Value::String(s)) => Some(s.clone()),
+                    Some(Value::Number(n)) => Some(n.to_string()),
+                    _ => None,
+                };
+                if let Some(id) = id {
+                    into.group_proposals.insert(id);
+                }
+            }
+            for (k, v) in map {
+                if k != "@type" {
+                    enqueue(v, depth + 1, &mut queue);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn tx_messages(tx: &Value) -> &Value {
@@ -381,16 +401,32 @@ pub fn fetch_qledger_entries(
             let want_hash = norm_hex(a.get("data_hash").map_or("", String::as_str));
             let poster = a.get("poster").cloned().unwrap_or_default();
             if !found.payloads.contains_key(&want_hash) && !proposals_read {
-                // The post ran inside a group proposal executed by this transaction.
-                for id in found.group_proposals.clone() {
+                // The post ran inside a group proposal executed by this
+                // transaction, possibly one executed by another such proposal:
+                // follow them all, breadth first, each once.
+                let mut seen = std::collections::HashSet::new();
+                let mut queue: std::collections::VecDeque<String> =
+                    found.group_proposals.iter().cloned().collect();
+                while seen.len() < QLEDGER_MAX_GROUP_PROPOSALS_PER_TX {
+                    let Some(id) = queue.pop_front() else { break };
+                    if !seen.insert(id.clone()) {
+                        continue;
+                    }
                     if !proposal_cache.contains_key(&id) {
                         let mut p = PostedPayloads::default();
                         group_proposal_payloads(rest, &id, &mut p)?;
                         proposal_cache.insert(id.clone(), p);
                     }
-                    for (h, d) in &proposal_cache[&id].payloads {
+                    let p = &proposal_cache[&id];
+                    for (h, d) in &p.payloads {
                         found.payloads.insert(h.clone(), d.clone());
                     }
+                    queue.extend(
+                        p.group_proposals
+                            .iter()
+                            .filter(|x| !seen.contains(*x))
+                            .cloned(),
+                    );
                 }
                 proposals_read = true;
             }

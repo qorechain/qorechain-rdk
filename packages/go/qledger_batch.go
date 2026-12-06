@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -176,9 +177,14 @@ func isNotFound(err error) bool {
 // QledgerMaxMessageJSONDepth is how deep (in JSON levels) the payload search
 // looks into a transaction's messages. Each authz MsgExec or group proposal
 // level adds two, and the chain decodes at most 10 levels of nested messages,
-// so no transaction it executed comes near this; anything deeper is refused,
-// never skipped.
+// so no message it executed comes near this. Anything deeper is not a message
+// the chain ran: the search stops there instead of failing the transaction.
 const QledgerMaxMessageJSONDepth = 64
+
+// QledgerMaxGroupProposalsPerTx is the most x/group proposals followed from one
+// transaction (a proposal can execute another). Each is read once; past this
+// the search stops, and a post it did not reach is reported as unreadable.
+const QledgerMaxGroupProposalsPerTx = 256
 
 // groupExecutingTypeURLs are the x/group messages that can execute a proposal,
 // so run its messages in their own transaction.
@@ -204,55 +210,78 @@ func NewPostedPayloads() *PostedPayloads {
 // CollectPostedPayloads adds every MsgPostRollupData payload in messages (a
 // transaction's body.messages as the REST gateway returns them) to into,
 // looking inside every wrapper the chain executes on someone's behalf: authz
-// MsgExec (nested to any depth), x/group MsgSubmitProposal, and any other
-// message that carries messages. Payloads are keyed by data hash, so a payload
-// found anywhere is the one the chain committed to whenever its hash matches
-// the event.
+// MsgExec (nested), x/group MsgSubmitProposal, and any other message that
+// carries messages. Payloads are keyed by data hash, so a payload found
+// anywhere is the one the chain committed to whenever its hash matches the
+// event.
+//
+// Only message containers are walked: a field holding a packed message (an
+// object with "@type") or a list of them. Other JSON (a contract's msg, say) is
+// never entered, and a container nested past QledgerMaxMessageJSONDepth is
+// left unread, so no content of one message can make the search fail. The
+// error is always nil; it is kept for compatibility.
 func CollectPostedPayloads(messages any, into *PostedPayloads) error {
-	var walk func(node any, depth int) error
-	walk = func(node any, depth int) error {
-		if depth > QledgerMaxMessageJSONDepth {
-			return fmt.Errorf("qledger: transaction messages nest deeper than %d levels", QledgerMaxMessageJSONDepth)
+	type item struct {
+		msg   map[string]any
+		depth int
+	}
+	var queue []item
+	asAny := func(v any) (map[string]any, bool) {
+		m, ok := v.(map[string]any)
+		if !ok {
+			return nil, false
 		}
-		switch n := node.(type) {
+		_, typed := m["@type"].(string)
+		return m, typed
+	}
+	enqueue := func(v any, depth int) {
+		if m, ok := asAny(v); ok {
+			if depth+1 <= QledgerMaxMessageJSONDepth {
+				queue = append(queue, item{m, depth + 1})
+			}
+			return
+		}
+		if depth+2 > QledgerMaxMessageJSONDepth {
+			return
+		}
+		switch n := v.(type) {
 		case []any:
 			for _, x := range n {
-				if err := walk(x, depth+1); err != nil {
-					return err
+				if m, ok := asAny(x); ok {
+					queue = append(queue, item{m, depth + 2})
 				}
 			}
 		case []map[string]any:
 			for _, x := range n {
-				if err := walk(x, depth+1); err != nil {
-					return err
-				}
-			}
-		case map[string]any:
-			typ, _ := n["@type"].(string)
-			if typ == TypeURLMsgPostRollupData {
-				if s, ok := n["data"].(string); ok {
-					if d, err := base64.StdEncoding.DecodeString(s); err == nil {
-						into.Payloads[BytesToHex(PostedDataHash(d))] = d
-					}
-				}
-			}
-			if groupExecutingTypeURLs[typ] {
-				if id := asStr(n["proposal_id"], ""); id != "" {
-					into.GroupProposals[id] = true
-				}
-			}
-			for k, v := range n {
-				if k == "@type" {
-					continue
-				}
-				if err := walk(v, depth+1); err != nil {
-					return err
+				if m, ok := asAny(x); ok {
+					queue = append(queue, item{m, depth + 2})
 				}
 			}
 		}
-		return nil
 	}
-	return walk(messages, 0)
+	enqueue(messages, -1)
+	for i := 0; i < len(queue); i++ {
+		n, depth := queue[i].msg, queue[i].depth
+		typ, _ := n["@type"].(string)
+		if typ == TypeURLMsgPostRollupData {
+			if s, ok := n["data"].(string); ok {
+				if d, err := base64.StdEncoding.DecodeString(s); err == nil {
+					into.Payloads[BytesToHex(PostedDataHash(d))] = d
+				}
+			}
+		}
+		if groupExecutingTypeURLs[typ] {
+			if id := asStr(n["proposal_id"], ""); id != "" {
+				into.GroupProposals[id] = true
+			}
+		}
+		for k, v := range n {
+			if k != "@type" {
+				enqueue(v, depth)
+			}
+		}
+	}
+	return nil
 }
 
 func txMessages(tx map[string]any) any {
@@ -334,8 +363,22 @@ func FetchQledgerEntries(ctx context.Context, rest *RestClient, in FetchQledgerE
 			}
 			hash := strings.ToLower(strings.TrimPrefix(a["data_hash"], "0x"))
 			if _, ok := inTx.Payloads[hash]; !ok && !proposalsRead {
-				// The post ran inside a group proposal executed by this transaction.
+				// The post ran inside a group proposal executed by this
+				// transaction, possibly one executed by another such proposal:
+				// follow them all, breadth first, each once.
+				seen := map[string]bool{}
+				queue := make([]string, 0, len(inTx.GroupProposals))
 				for id := range inTx.GroupProposals {
+					queue = append(queue, id)
+				}
+				sort.Strings(queue)
+				for len(queue) > 0 && len(seen) < QledgerMaxGroupProposalsPerTx {
+					id := queue[0]
+					queue = queue[1:]
+					if seen[id] {
+						continue
+					}
+					seen[id] = true
 					p, ok := proposalCache[id]
 					if !ok {
 						p = NewPostedPayloads()
@@ -347,6 +390,14 @@ func FetchQledgerEntries(ctx context.Context, rest *RestClient, in FetchQledgerE
 					for h, d := range p.Payloads {
 						inTx.Payloads[h] = d
 					}
+					next := make([]string, 0, len(p.GroupProposals))
+					for id := range p.GroupProposals {
+						if !seen[id] {
+							next = append(next, id)
+						}
+					}
+					sort.Strings(next)
+					queue = append(queue, next...)
 				}
 				proposalsRead = true
 			}

@@ -117,6 +117,34 @@ class _Node:
                         "proposers": ["qor1member"], "messages": [post]})]}}})
                 self.posts.append(tx({"@type": "/cosmos.group.v1.MsgExec", "proposal_id": pid,
                                       "executor": "qor1member"}))
+            elif shape == "group-two-hops":
+                # Proposal B holds the post; proposal A executes B; this transaction executes A.
+                a, b = str(300 + i + 1), str(400 + i + 1)
+
+                def submit(pid, *msgs, _e=e):
+                    self.submits.setdefault(pid, []).append({
+                        "height": str(_e.height - 1), "txhash": f"S{pid}", "events": [],
+                        "tx": {"body": {"messages": [{
+                            "@type": "/cosmos.group.v1.MsgSubmitProposal", "group_policy_address": "qor1policy",
+                            "proposers": ["qor1member"], "messages": list(msgs)}]}}})
+
+                submit(b, post)
+                submit(a, {"@type": "/cosmos.group.v1.MsgExec", "proposal_id": b, "executor": "qor1policy"})
+                self.posts.append(tx({"@type": "/cosmos.group.v1.MsgExec", "proposal_id": a,
+                                      "executor": "qor1member"}))
+            elif shape == "deep-contract":
+                # The post sits next to contract calls whose JSON messages nest far past any bound.
+                deep = "x"
+                for _ in range(300):
+                    deep = {"a": deep}
+                deep_any = {"@type": "/x.y", "v": 1}
+                for _ in range(150):
+                    deep_any = {"@type": "/x.y", "inner": deep_any}
+                self.posts.append(tx(
+                    {"@type": "/cosmwasm.wasm.v1.MsgExecuteContract", "sender": "qor1s", "contract": "qor1c", "msg": deep},
+                    post,
+                    {"@type": "/cosmwasm.wasm.v1.MsgExecuteContract", "sender": "qor1s", "contract": "qor1c",
+                     "msg": deep_any}))
             elif shape == "lost":
                 # The event is there, the bytes are not (a contract or governance post).
                 self.posts.append(tx({"@type": "/cosmwasm.wasm.v1.MsgExecuteContract", "sender": "qor1s",
@@ -160,7 +188,9 @@ class _Node:
                                      to_sequence=self.head, acc_from=b"")
 
 
-@pytest.mark.parametrize("shape", ["top", "exec", "nested", "mixed", "group-try", "group-later"])
+@pytest.mark.parametrize(
+    "shape", ["top", "exec", "nested", "mixed", "group-try", "group-later", "group-two-hops", "deep-contract"]
+)
 def test_finds_posts_through_every_wrapper(q, entries, shape):
     got = _Node(q, entries, shape).read()
     want = _effective(shape, entries)
@@ -188,13 +218,24 @@ def test_matches_every_post_of_a_mixed_transaction(q, entries):
     assert found.payloads == {posted_data_hash(e.payload).hex(): e.payload for e in posts}
 
 
-def test_refuses_messages_nested_past_the_bound(q, entries):
-    e = [e for e in entries if not _deposit(e)][0]
-    m = {"@type": POST, "poster": e.poster, "rollup_id": q["rollupId"], "data": base64.b64encode(e.payload).decode()}
+def _post(q, e) -> dict:
+    return {"@type": POST, "poster": e.poster, "rollup_id": q["rollupId"], "data": base64.b64encode(e.payload).decode()}
+
+
+def test_leaves_messages_nested_past_the_bound_unread(q, entries):
+    posts = [e for e in entries if not _deposit(e)]
+    m = _post(q, posts[0])
     for _ in range(40):
         m = _exec(m)
-    with pytest.raises(ValueError, match="nest deeper"):
-        collect_posted_payloads([m])
+    found = collect_posted_payloads([m, _post(q, posts[1])])
+    assert found.payloads == {posted_data_hash(posts[1].payload).hex(): posts[1].payload}
+
+
+def test_never_walks_into_json_that_is_not_a_message_container(q, entries):
+    e = [e for e in entries if not _deposit(e)][0]
+    # A post-shaped object inside a contract's JSON message is not a message the chain ran.
+    found = collect_posted_payloads([{"@type": "/cosmwasm.wasm.v1.MsgExecuteContract", "msg": {"wrapped": _post(q, e)}}])
+    assert found.payloads == {}
 
 
 def test_search_txs_refuses_partial_lists():

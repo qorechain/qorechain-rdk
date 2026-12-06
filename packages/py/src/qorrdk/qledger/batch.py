@@ -164,9 +164,15 @@ def is_http_not_found(err: BaseException) -> bool:
 
 #: How deep (in JSON levels) the payload search looks into a transaction's
 #: messages. Each authz ``MsgExec`` or group proposal level adds two, and the
-#: chain decodes at most 10 levels of nested messages, so no transaction it
-#: executed comes near this; anything deeper is refused, never skipped.
+#: chain decodes at most 10 levels of nested messages, so no message it
+#: executed comes near this. Anything deeper is not a message the chain ran:
+#: the search stops there instead of failing the whole transaction.
 QLEDGER_MAX_MESSAGE_JSON_DEPTH = 64
+
+#: Most x/group proposals followed from one transaction (a proposal can execute
+#: another). Each is read once; past this the search stops, and a post it did
+#: not reach is reported as unreadable.
+QLEDGER_MAX_GROUP_PROPOSALS_PER_TX = 256
 
 # x/group messages that can execute a proposal, so run its messages in their
 # own transaction.
@@ -188,23 +194,38 @@ def collect_posted_payloads(messages: Any, into: Optional[PostedPayloads] = None
     """Collect every ``MsgPostRollupData`` payload in ``messages`` (a
     transaction's ``body.messages`` as the REST gateway returns them), looking
     inside every wrapper the chain executes on someone's behalf: authz
-    ``MsgExec`` (nested to any depth), x/group ``MsgSubmitProposal``, and any
-    other message that carries messages. Payloads are keyed by data hash, so a
-    payload found anywhere is the one the chain committed to whenever its hash
-    matches the event."""
+    ``MsgExec`` (nested), x/group ``MsgSubmitProposal``, and any other message
+    that carries messages. Payloads are keyed by data hash, so a payload found
+    anywhere is the one the chain committed to whenever its hash matches the
+    event.
+
+    Only message containers are walked: a field holding a packed message (an
+    object with ``@type``) or a list of them. Other JSON (a contract's ``msg``,
+    say) is never entered, and a container nested past
+    :data:`QLEDGER_MAX_MESSAGE_JSON_DEPTH` is left unread, so no content of one
+    message can make the search fail."""
     out = into if into is not None else PostedPayloads()
 
-    def walk(node: Any, depth: int) -> None:
-        if depth > QLEDGER_MAX_MESSAGE_JSON_DEPTH:
-            raise ValueError(
-                f"qledger: transaction messages nest deeper than {QLEDGER_MAX_MESSAGE_JSON_DEPTH} levels"
-            )
-        if isinstance(node, list):
-            for x in node:
-                walk(x, depth + 1)
-            return
-        if not isinstance(node, dict):
-            return
+    def is_any(v: Any) -> bool:
+        return isinstance(v, dict) and isinstance(v.get("@type"), str)
+
+    # Breadth first over packed messages, with their JSON depth.
+    queue: list[tuple[dict, int]] = []
+
+    def enqueue(value: Any, depth: int) -> None:
+        if is_any(value):
+            if depth + 1 <= QLEDGER_MAX_MESSAGE_JSON_DEPTH:
+                queue.append((value, depth + 1))
+        elif isinstance(value, list) and depth + 2 <= QLEDGER_MAX_MESSAGE_JSON_DEPTH:
+            for x in value:
+                if is_any(x):
+                    queue.append((x, depth + 2))
+
+    enqueue(messages, -1)
+    i = 0
+    while i < len(queue):
+        node, depth = queue[i]
+        i += 1
         typ = node.get("@type")
         if typ == _POST_MSG_TYPE and isinstance(node.get("data"), str):
             try:
@@ -217,9 +238,7 @@ def collect_posted_payloads(messages: Any, into: Optional[PostedPayloads] = None
             out.group_proposals.add(str(node["proposal_id"]))
         for k, v in node.items():
             if k != "@type":
-                walk(v, depth + 1)
-
-    walk(messages, 0)
+                enqueue(v, depth)
     return out
 
 
@@ -380,14 +399,23 @@ def fetch_qledger_entries(
                 continue
             h = _norm_hex(a.get("data_hash", ""))
             if h not in found.payloads and not proposals_read:
-                # The post ran inside a group proposal executed by this transaction.
-                for pid in sorted(found.group_proposals):
+                # The post ran inside a group proposal executed by this
+                # transaction, possibly one executed by another such proposal:
+                # follow them all, breadth first, each once.
+                seen: set[str] = set()
+                pending = sorted(found.group_proposals)
+                while pending and len(seen) < QLEDGER_MAX_GROUP_PROPOSALS_PER_TX:
+                    pid = pending.pop(0)
+                    if pid in seen:
+                        continue
+                    seen.add(pid)
                     p = proposal_cache.get(pid)
                     if p is None:
                         p = PostedPayloads()
                         _group_proposal_payloads(rest, pid, p)
                         proposal_cache[pid] = p
                     found.payloads.update(p.payloads)
+                    pending.extend(x for x in sorted(p.group_proposals) if x not in seen)
                 proposals_read = True
             payload = found.payloads.get(h)
             if payload is None:
@@ -570,6 +598,7 @@ def plan_qledger_batch(
 
 __all__ = [
     "QLEDGER_MAX_MESSAGE_JSON_DEPTH",
+    "QLEDGER_MAX_GROUP_PROPOSALS_PER_TX",
     "PostedPayloads",
     "collect_posted_payloads",
     "QLEDGER_FRESH_POST_BLOCKS",

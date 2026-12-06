@@ -31,7 +31,16 @@ const POST = "/qorechain.rdk.v1.MsgPostRollupData";
 const b64 = (b: Uint8Array) => btoa(String.fromCharCode(...b));
 
 type Rec = Record<string, unknown>;
-type Shape = "top" | "exec" | "nested" | "mixed" | "group-try" | "group-later" | "lost";
+type Shape =
+  | "top"
+  | "exec"
+  | "nested"
+  | "mixed"
+  | "group-try"
+  | "group-later"
+  | "group-two-hops"
+  | "deep-contract"
+  | "lost";
 
 const postMsg = (e: QledgerEntry): Rec => ({ "@type": POST, poster: e.poster, rollup_id: rollupId, data: b64(e.payload) });
 const exec = (msgs: Rec[]): Rec => ({ "@type": "/cosmos.authz.v1beta1.MsgExec", grantee: "qor1grantee", msgs });
@@ -160,6 +169,43 @@ function fakeNode(shape: Shape) {
         posts.push(tx([{ "@type": "/cosmos.group.v1.MsgExec", proposal_id: id, executor: "qor1member" }]));
         break;
       }
+      case "group-two-hops": {
+        // Proposal B holds the post; proposal A executes B; this transaction executes A.
+        const a = String(300 + seq);
+        const b = String(400 + seq);
+        const submit = (id: string, messages: Rec[]): Rec => ({
+          id,
+          height: String(e.height - 1),
+          txhash: `S${id}`,
+          tx: {
+            body: {
+              messages: [
+                { "@type": "/cosmos.group.v1.MsgSubmitProposal", group_policy_address: "qor1policy", proposers: ["qor1member"], messages },
+              ],
+            },
+          },
+          events: [],
+        });
+        groupSubmits.push(submit(b, [postMsg(e)]));
+        groupSubmits.push(submit(a, [{ "@type": "/cosmos.group.v1.MsgExec", proposal_id: b, executor: "qor1policy" }]));
+        posts.push(tx([{ "@type": "/cosmos.group.v1.MsgExec", proposal_id: a, executor: "qor1member" }]));
+        break;
+      }
+      case "deep-contract": {
+        // The post sits next to a contract call whose JSON message nests far past any bound.
+        let deep: unknown = "x";
+        for (let k = 0; k < 500; k++) deep = { a: deep };
+        let deepAny: Rec = { "@type": "/x.y", v: 1 };
+        for (let k = 0; k < 200; k++) deepAny = { "@type": "/x.y", inner: deepAny };
+        posts.push(
+          tx([
+            { "@type": "/cosmwasm.wasm.v1.MsgExecuteContract", sender: "qor1s", contract: "qor1c", msg: deep },
+            postMsg(e),
+            { "@type": "/cosmwasm.wasm.v1.MsgExecuteContract", sender: "qor1s", contract: "qor1c", msg: deepAny },
+          ]),
+        );
+        break;
+      }
       case "lost":
         // The event is there, the bytes are not (a contract or governance post).
         posts.push(tx([{ "@type": "/cosmwasm.wasm.v1.MsgExecuteContract", sender: "qor1s", contract: "qor1c", msg: {} }]));
@@ -199,7 +245,7 @@ function fakeNode(shape: Shape) {
 const hexEntries = (es: QledgerEntry[]) => es.map((e) => ({ height: BigInt(e.height), poster: e.poster, payload: bytesToHex(e.payload) }));
 
 describe("fetchQledgerEntries reads posts through every wrapper", () => {
-  for (const shape of ["top", "exec", "nested", "mixed", "group-try", "group-later"] as const) {
+  for (const shape of ["top", "exec", "nested", "mixed", "group-try", "group-later", "group-two-hops", "deep-contract"] as const) {
     it(`finds posts packed as ${shape}`, async () => {
       const got = await fakeNode(shape).read();
       expect(hexEntries(got)).toEqual(hexEntries(effective(shape)));
@@ -230,10 +276,22 @@ describe("fetchQledgerEntries reads posts through every wrapper", () => {
     await expect(fakeNode("lost").read()).rejects.toThrow(/cannot be read back/);
   });
 
-  it("refuses messages nested past the bound instead of skipping them", () => {
-    let m: Rec = postMsg(entries.find((e) => !e.poster.startsWith("deposit:"))!);
+  it("leaves messages nested past the bound unread instead of failing the transaction", () => {
+    const posts = entries.filter((e) => !e.poster.startsWith("deposit:"));
+    let m: Rec = postMsg(posts[0]!);
     for (let i = 0; i < 40; i++) m = exec([m]);
-    expect(() => collectPostedPayloads([m])).toThrow(/nest deeper/);
+    const found = collectPostedPayloads([m, postMsg(posts[1]!)]);
+    expect(found.payloads.size).toBe(1);
+    expect(found.payloads.has(bytesToHex(postedDataHash(posts[1]!.payload)))).toBe(true);
+  });
+
+  it("never walks into JSON that is not a message container", () => {
+    const post = entries.find((e) => !e.poster.startsWith("deposit:"))!;
+    // A post-shaped object inside a contract's JSON message is not a message the chain ran.
+    const found = collectPostedPayloads([
+      { "@type": "/cosmwasm.wasm.v1.MsgExecuteContract", msg: { wrapped: postMsg(post) } },
+    ]);
+    expect(found.payloads.size).toBe(0);
   });
 });
 

@@ -83,6 +83,24 @@ class QledgerWrappedTest {
         return Map.of("key", k, "value", v);
     }
 
+    private static Map<String, Object> groupSubmit(String id, long height, Object... msgs) {
+        return Map.of(
+                "height", String.valueOf(height),
+                "txhash", "S" + id,
+                "events", List.of(),
+                "tx",
+                Map.of(
+                        "body",
+                        Map.of(
+                                "messages",
+                                List.of(
+                                        Map.of(
+                                                "@type", "/cosmos.group.v1.MsgSubmitProposal",
+                                                "group_policy_address", "qor1policy",
+                                                "proposers", List.of("qor1member"),
+                                                "messages", List.of(msgs))))));
+    }
+
     private static final class Node {
         final List<QledgerEntry> entries;
         final int head;
@@ -182,6 +200,46 @@ class QledgerWrappedTest {
                                                                                         "messages", List.of(p)))))))));
                         msg = Map.of("@type", "/cosmos.group.v1.MsgExec", "proposal_id", id, "executor", "qor1member");
                         break;
+                    case "group-two-hops":
+                        // Proposal B holds the post; proposal A executes B; this transaction executes A.
+                        String a = String.valueOf(300 + i + 1);
+                        String b = String.valueOf(400 + i + 1);
+                        submits.put(b, List.of(groupSubmit(b, e.height - 1, p)));
+                        submits.put(
+                                a,
+                                List.of(
+                                        groupSubmit(
+                                                a,
+                                                e.height - 1,
+                                                Map.of("@type", "/cosmos.group.v1.MsgExec", "proposal_id", b, "executor", "qor1policy"))));
+                        msg = Map.of("@type", "/cosmos.group.v1.MsgExec", "proposal_id", a, "executor", "qor1member");
+                        break;
+                    case "deep-contract":
+                        // The post sits next to contract calls whose JSON messages nest past the search
+                        // bound (kept under the JSON parser's own nesting limit).
+                        Object deep = "x";
+                        for (int d = 0; d < 150; d++) {
+                            deep = Map.of("a", deep);
+                        }
+                        Object deepAny = Map.of("@type", "/x.y", "v", 1);
+                        for (int d = 0; d < 90; d++) {
+                            deepAny = Map.of("@type", "/x.y", "inner", deepAny);
+                        }
+                        posts.add(
+                                Map.of(
+                                        "height", String.valueOf(e.height),
+                                        "txhash", "P" + seq,
+                                        "tx",
+                                        Map.of(
+                                                "body",
+                                                Map.of(
+                                                        "messages",
+                                                        List.of(
+                                                                Map.of("@type", "/cosmwasm.wasm.v1.MsgExecuteContract", "msg", deep),
+                                                                p,
+                                                                Map.of("@type", "/cosmwasm.wasm.v1.MsgExecuteContract", "msg", deepAny)))),
+                                        "events", List.of(event)));
+                        continue;
                     default:
                         // "lost": the event is there, the bytes are not (a contract or governance post).
                         msg =
@@ -257,7 +315,7 @@ class QledgerWrappedTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"top", "exec", "nested", "mixed", "group-try", "group-later"})
+    @ValueSource(strings = {"top", "exec", "nested", "mixed", "group-try", "group-later", "group-two-hops", "deep-contract"})
     void findsPostsThroughEveryWrapper(String shape) {
         List<QledgerEntry> got = new Node(shape).read();
         List<QledgerEntry> want = effective(shape);
@@ -307,10 +365,20 @@ class QledgerWrappedTest {
         for (int i = 0; i < 40; i++) {
             deep = exec(deep);
         }
-        Object nested = deep;
-        IllegalStateException e =
-                assertThrows(IllegalStateException.class, () -> QledgerBatch.collectPostedPayloads(List.of(nested), null));
-        assertTrue(e.getMessage().contains("nest deeper"), e.getMessage());
+        // Nested past the bound: left unread, and the rest of the transaction is still read.
+        PostedPayloads got = QledgerBatch.collectPostedPayloads(List.of(deep, post(posts.get(1))), null);
+        assertEquals(1, got.payloads.size());
+        assertTrue(got.payloads.containsKey(Bytes.bytesToHex(Inbox.postedDataHash(posts.get(1).payload))));
+
+        // A post-shaped object inside a contract's JSON message is not a message the chain ran.
+        PostedPayloads inContract =
+                QledgerBatch.collectPostedPayloads(
+                        List.of(
+                                Map.of(
+                                        "@type", "/cosmwasm.wasm.v1.MsgExecuteContract",
+                                        "msg", Map.of("wrapped", post(posts.get(0))))),
+                        null);
+        assertTrue(inContract.payloads.isEmpty());
     }
 
     @Test
