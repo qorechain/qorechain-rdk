@@ -26,6 +26,21 @@ describe("batch reward commitment (chain v3.3.0)", () => {
       bytesToHex(batchRewardCommitment("qorechain-diana", b, "qor1committer")),
     );
   });
+  it("refuses a field longer than its length prefix instead of truncating it", () => {
+    const long = "a".repeat(65536);
+    expect(() => batchContentHash({ ...b, rollupId: long })).toThrow(RangeError);
+    expect(() => batchRewardCommitment(long, b, "qor1committer")).toThrow(RangeError);
+    expect(() => batchRewardCommitment("qorechain-diana", b, long)).toThrow(RangeError);
+    // the longest field a 2-byte prefix can say is still accepted
+    expect(() => batchContentHash({ ...b, rollupId: "a".repeat(65535) })).not.toThrow();
+    // multi-byte characters count in bytes
+    expect(() => batchContentHash({ ...b, rollupId: "\u00e9".repeat(32768) })).toThrow(RangeError);
+  });
+  it("refuses an integer its field cannot hold", () => {
+    expect(() => batchContentHash({ ...b, batchIndex: -1 })).toThrow(RangeError);
+    expect(() => batchContentHash({ ...b, txCount: 2n ** 64n } as any)).toThrow(RangeError);
+    expect(() => batchContentHash({ ...b, inboxEnd: 2n ** 64n - 1n } as any)).not.toThrow();
+  });
 });
 
 import { MsgSubmitBatch, MsgCommitBatchReward } from "../src/tx/codecs";

@@ -126,15 +126,24 @@ function cat(parts: Uint8Array[]): Uint8Array {
 function be(n: number | bigint, bytes: number): Uint8Array {
   const out = new Uint8Array(bytes);
   let v = BigInt(n);
+  // refuse a value the field cannot hold instead of keeping only its low bytes
+  if (v < 0n || v >= 1n << BigInt(8 * bytes)) {
+    throw new RangeError(`value ${v} does not fit in ${bytes} bytes`);
+  }
   for (let i = bytes - 1; i >= 0; i--) {
     out[i] = Number(v & 0xffn);
     v >>= 8n;
   }
   return out;
 }
-const lp32 = (b: Uint8Array = new Uint8Array()) => cat([be(b.length, 4), b]);
+// length-prefixed fields: a field longer than its prefix can say is refused (never truncated)
+const lp32 = (b: Uint8Array = new Uint8Array()) => {
+  if (b.length > 0xffffffff) throw new RangeError(`field of ${b.length} bytes is longer than a 4-byte length prefix allows`);
+  return cat([be(b.length, 4), b]);
+};
 const lp16 = (s: string) => {
   const b = enc.encode(s);
+  if (b.length > 0xffff) throw new RangeError(`field of ${b.length} bytes is longer than a 2-byte length prefix allows`);
   return cat([be(b.length, 2), b]);
 };
 
