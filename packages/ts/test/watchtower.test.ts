@@ -190,6 +190,70 @@ describe("watchtower under chain v3.2.5 settlement", () => {
   });
 });
 
+/** Run a watchtower validating every batch; `step(tick)` changes the chain between polls. */
+async function watchValidating(chain: Chain, step: (tick: number) => void, ticks = 10): Promise<string[]> {
+  const { fetch } = node(chain);
+  const client = createRdkClient({ endpoints: { rest: "https://r", rpc: "https://rpc" }, fetch });
+  const validated: string[] = [];
+  await new Promise<void>((resolve) => {
+    let n = 0;
+    const handle = watchBatches(client, "d", {
+      intervalMs: 1,
+      challengeWindowSecs: 3600, // 600 blocks
+      tip: () => ({ height: 1100, timeSecs: 0 }),
+      validate: (b) => {
+        validated.push(`${b.batchIndex}:${b.stateRoot.slice(0, 2)}:${b.submittedAt}`);
+        return true;
+      },
+      onError: (e) => {
+        throw e;
+      },
+    });
+    const poll = setInterval(() => {
+      n++;
+      step(n);
+      if (n >= ticks) {
+        clearInterval(poll);
+        handle.stop();
+        resolve();
+      }
+    }, 5);
+  });
+  return validated;
+}
+
+describe("watchtower tracks every submission of a reused index", () => {
+  it("still reads a rejected index once nothing before it is open", async () => {
+    // Batch 0 is final; batches 1 and 2 were rejected by an upheld fraud, so no
+    // window is open and the newest index seen is 2. The sequencer then
+    // resubmits index 1.
+    const chain: Chain = {
+      batches: [
+        batch(0, { status: "finalized", finalized_at: 1 }),
+        batch(1, { status: "rejected", state_root: "aa".repeat(32) }),
+        batch(2, { status: "rejected", state_root: "cc".repeat(32) }),
+      ],
+    };
+    const validated = await watchValidating(chain, (n) => {
+      if (n === 4) chain.batches[1] = batch(1, { state_root: "bb".repeat(32), submitted_at: 1090 });
+    });
+    expect(validated).toContain("1:bb:1090");
+    expect(validated.some((v) => v.startsWith("1:aa") || v.startsWith("2:"))).toBe(false);
+  });
+
+  it("judges a resubmission that publishes the same state root again", async () => {
+    // Batch 1 is judged, rejected (a fraud upheld on it or an earlier batch),
+    // then resubmitted at a later height with the same root over new inputs.
+    const root = "aa".repeat(32);
+    const chain: Chain = { batches: [batch(0), batch(1, { state_root: root, prev_state_root: "01" })] };
+    const validated = await watchValidating(chain, (n) => {
+      if (n === 3) chain.batches[1] = batch(1, { status: "rejected", state_root: root, prev_state_root: "01" });
+      if (n === 5) chain.batches[1] = batch(1, { state_root: root, prev_state_root: "02", submitted_at: 1090 });
+    });
+    expect(validated.filter((v) => v.startsWith("1:aa"))).toEqual(["1:aa:1001", "1:aa:1090"]);
+  });
+});
+
 describe("transitionRootValidator / fraudProofForBatch", () => {
   const prev = "00".repeat(32);
   const client = () =>

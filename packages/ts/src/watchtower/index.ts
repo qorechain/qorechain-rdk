@@ -11,8 +11,10 @@
  *
  * From chain v3.2.5 an upheld fraud rejects the batch and every later
  * unfinalized one, and the sequencer resubmits from the last good root under
- * the same indexes. The watchtower therefore tells batches apart by index AND
- * state root, so a resubmitted index is judged again.
+ * the same indexes. The watchtower therefore tracks each index's submissions
+ * (a resubmission lands at a later height, even with the same state root), so
+ * a resubmitted index is always judged again, and keeps reading from the
+ * lowest rejected index until it has been resubmitted.
  */
 import { decodeWireBytes } from "../utils/bytes";
 import {
@@ -103,10 +105,17 @@ export function watchBatches(
   const warnSecs = options.deadlineWarnSecs ?? 300;
   const warnBlocks = options.deadlineWarnBlocks ?? 50;
   const readTip = options.tip ?? (() => client.getChainTip());
-  // A batch is its index plus its state root: from chain v3.2.5 a rejected
-  // index is reused by a different batch, which must be judged afresh.
-  const keyOf = (b: BatchView): string => `${b.batchIndex}:${b.stateRoot}`;
-  const seen = new Set<string>();
+  // One submission of an index: from chain v3.2.5 a rejected index is reused
+  // by a later submission, which must be judged afresh even when it publishes
+  // the same state root, so the submission height and every committed field
+  // are part of it (the status, which changes over a batch's life, is not).
+  const keyOf = (b: BatchView): string =>
+    [b.batchIndex, b.submittedAt, b.stateRoot, b.prevStateRoot, b.dataHash, b.withdrawalsRoot, b.txCount].join(":");
+  // The last submission seen at each index.
+  const lastAt = new Map<number, string>();
+  // Indexes whose last submission seen was rejected: the chain reuses them,
+  // so polling never moves past the lowest one until it is resubmitted.
+  const rejectedAt = new Set<number>();
   // Batches already alerted as near their deadline, so each alerts once.
   const warned = new Set<string>();
   let stopped = false;
@@ -167,8 +176,11 @@ export function watchBatches(
         const info = deadlineFor(batch, tip);
         const finalized = batch.status === "finalized" || batch.finalizedAt > 0;
 
-        if (!seen.has(keyOf(batch))) {
-          seen.add(keyOf(batch));
+        if (batch.status === "rejected") rejectedAt.add(batch.batchIndex);
+        else rejectedAt.delete(batch.batchIndex);
+
+        if (lastAt.get(batch.batchIndex) !== keyOf(batch)) {
+          lastAt.set(batch.batchIndex, keyOf(batch));
           options.onBatch?.(batch);
           if (!finalized && batch.status !== "rejected" && options.validate) {
             const ok = await options.validate(batch);
@@ -186,8 +198,11 @@ export function watchBatches(
         }
       }
       // Without a tip no window can be judged, so keep re-reading from where
-      // we are rather than skipping batches whose state is unknown.
-      pollFrom = tip ? (oldestOpen ?? nextStart) : pollFrom;
+      // we are rather than skipping batches whose state is unknown. A rejected
+      // index is reused by the next submission, so keep reading from it.
+      let from = oldestOpen ?? nextStart;
+      for (const i of rejectedAt) if (i < from) from = i;
+      pollFrom = tip ? from : pollFrom;
     } catch (error) {
       if (!stopped) options.onError?.(error);
     }

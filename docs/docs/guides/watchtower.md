@@ -111,9 +111,11 @@ On a chain running v3.2.5 (`rdk-challenge-settlement`; mainnet since block
   match is refused.
 - **An upheld fraud rejects the batch and every later batch that is not final,**
   refunds the bonds of open challenges on them, and the sequencer resubmits from
-  the last good root **under the same indexes**. The watchtower therefore tells
-  batches apart by index *and* state root, so a resubmitted index is judged
-  again, and it never validates a rejected batch.
+  the last good root **under the same indexes**. The watchtower therefore tracks
+  every submission of an index (a resubmission lands at a later height, even
+  when it publishes the same state root), so a resubmitted index is always
+  judged again; it keeps reading from the lowest rejected index until that
+  index is resubmitted, and it never validates a rejected batch.
 - **At most 4,096 optimistic batches can wait for finality** at once
   (`MAX_PENDING_OPTIMISTIC_BATCHES`); the next is refused.
 - **A rollup cannot be stopped** while its latest batch is submitted or
