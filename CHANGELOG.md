@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 0.9.2 (proposed, not released)
+
+Upgrade if you verify settlement receipts, run a watchtower, or run a
+watcher, challenger or batch submitter for a qledger-v1 rollup. No chain
+change; works against QoreChain v3.2.8 and later. Package versions are not
+bumped yet.
+
+### Fixed
+
+- **A settlement receipt is valid only for a finalized batch, bound to its
+  own anchor.** `verifySettlementReceipt` (and its Go, Python, Rust and Java
+  ports) now reads the batch's status. A batch that is still `submitted` or
+  `challenged` can be rejected and its index reused, so its receipt comes back
+  with `valid: false` and `pending: true` (verify it again after the challenge
+  window); a receipt for a `rejected` batch is refused. The anchor must also be
+  the batch's own (the chain writes a settlement anchor at layer height = batch
+  index), so another batch's anchor that happens to carry the same state root
+  no longer stands in for it. `buildSettlementReceipt` refuses a rejected batch
+  and only uses the anchor at the batch's index. New: `checks.batchFinalized`,
+  `pending` and `batchStatus` on the result (`BatchFinalized`, `Pending`,
+  `BatchStatus` in Go; `batch_finalized`, `pending`, `batch_status` in Python
+  and Rust).
+- **Java: a withdrawal whose recipient bytes are not valid UTF-8 is executed
+  as the chain executes it.** `QledgerTx.decode` turned the recipient into a
+  `String` and back, which replaced such bytes, so the signature no longer
+  verified and the sender's account was never read. The raw bytes are now kept
+  (`recipientBytes()`), the transaction verifies, and the withdrawal is a no-op
+  that still reads its sender, as in the chain and the other ports, so a fraud
+  proof built from it carries the sender's witness.
+- **The qledger fetcher no longer stops on one unusual transaction.** A post
+  inside a group proposal that another group proposal executes is now found:
+  the fetcher follows group proposals breadth first, each once, up to
+  `QLEDGER_MAX_GROUP_PROPOSALS_PER_TX` (256) per transaction. The payload search
+  enters only message containers (a field holding a packed message, or a list
+  of them), so a transaction carrying deeply nested JSON, such as a contract
+  message, no longer fails the read; a container nested past
+  `QLEDGER_MAX_MESSAGE_JSON_DEPTH` is left unread instead of raising. A post
+  whose bytes cannot be found is still reported as an error, never skipped.
+  All five languages.
+- **The watchtower judges every resubmission of a rejected index.** From chain
+  v3.2.5 a rejected index is reused by the next submission. `watchBatches`
+  told batches apart by index and state root, and moved its polling past an
+  index once it was rejected, so a resubmission there was missed when no
+  earlier window was open, and one that published the same state root was not
+  judged again. It now keeps each index's last submission (its submission
+  height and every committed field) and keeps reading from the lowest rejected
+  index until it is resubmitted.
+
 ## 0.9.1
 
 Upgrade if you run a watcher, challenger or batch submitter for a qledger-v1
