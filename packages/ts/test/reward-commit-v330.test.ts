@@ -1,0 +1,55 @@
+import { describe, expect, it } from "vitest";
+import { batchContentHash, batchRewardCommitment, bytesToHex } from "../src";
+
+// Vector from core x/rdk/types TestBatchRewardCommitmentVector.
+describe("batch reward commitment (chain v3.3.0)", () => {
+  const b = {
+    rollupId: "rollup-a",
+    batchIndex: 7,
+    stateRoot: new Uint8Array(32).fill(1),
+    prevStateRoot: new Uint8Array(32).fill(2),
+    txCount: 5,
+    dataHash: new Uint8Array(32).fill(3),
+    proof: new Uint8Array([4, 5]),
+    inboxEnd: 9,
+  };
+  it("matches the chain's content hash and commitment", () => {
+    expect(bytesToHex(batchContentHash(b)).replace(/^0x/, "")).toBe(
+      "bedb4f4babb5a99b197bcbf5fb7b8dfdc46c533b87ebdcbcd402084c073f6628",
+    );
+    expect(bytesToHex(batchRewardCommitment("qorechain-diana", b, "qor1committer")).replace(/^0x/, "")).toBe(
+      "a8309e9baa68b6934e88eebc699a63f9e8b5e818f4e8bad1824c3d98fdf4c3a3",
+    );
+  });
+  it("binds the committer", () => {
+    expect(bytesToHex(batchRewardCommitment("qorechain-diana", b, "qor1other"))).not.toBe(
+      bytesToHex(batchRewardCommitment("qorechain-diana", b, "qor1committer")),
+    );
+  });
+});
+
+import { MsgSubmitBatch, MsgCommitBatchReward } from "../src/tx/codecs";
+import { commitBatchRewardMsg } from "../src/tx/messages";
+
+describe("v3.3.0 reward commit messages", () => {
+  it("round-trips reward_to and MsgCommitBatchReward", () => {
+    const sb = MsgSubmitBatch.fromPartial({ sequencer: "qor1s", rollupId: "rollup-a", batchIndex: 7n, rewardTo: "qor1committer" });
+    expect(MsgSubmitBatch.decode(MsgSubmitBatch.encode(sb).finish()).rewardTo).toBe("qor1committer");
+    const plain = MsgSubmitBatch.fromPartial({ sequencer: "qor1s", rollupId: "rollup-a" });
+    expect(MsgSubmitBatch.encode(plain).finish().length).toBeGreaterThan(0);
+    const msg = commitBatchRewardMsg({
+      committer: "qor1committer",
+      chainId: "qorechain-diana",
+      batch: {
+        sequencer: "qor1s", rollupId: "rollup-a", batchIndex: 7, stateRoot: new Uint8Array(32).fill(1),
+        prevStateRoot: new Uint8Array(32).fill(2), txCount: 5, dataHash: new Uint8Array(32).fill(3),
+        proof: new Uint8Array([4, 5]), inboxEnd: 9,
+      } as never,
+    });
+    const v = msg.value as MsgCommitBatchReward;
+    expect(Buffer.from(v.commitment).toString("hex")).toBe("a8309e9baa68b6934e88eebc699a63f9e8b5e818f4e8bad1824c3d98fdf4c3a3");
+    const back = MsgCommitBatchReward.decode(MsgCommitBatchReward.encode(v).finish());
+    expect(back.batchIndex).toBe(7n);
+    expect(back.rollupId).toBe("rollup-a");
+  });
+});

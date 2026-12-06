@@ -8,6 +8,7 @@ import type { EncodeObject } from "@cosmjs/proto-signing";
 import * as codecs from "./codecs";
 import { toBytes } from "../utils/bytes";
 import { vmTypeWireValue } from "../config/enums";
+import { batchRewardCommitment } from "../rewards";
 
 type Numeric = string | number | bigint;
 type Bytes = string | Uint8Array;
@@ -70,6 +71,13 @@ export interface SubmitBatchInput {
    * (`inboxRangeHash`, or `RestClient.getInbox(rollupId, inboxEnd)`).
    */
   inboxEnd?: Numeric;
+  /**
+   * Chain v3.3.0+: who earns a based batch's reward. It must have sent
+   * `commitBatchRewardMsg` for this exact batch in an earlier block; empty
+   * means the sequencer. Without a commitment the batch settles but nobody is
+   * paid (the claim stays in the rollup's pool).
+   */
+  rewardTo?: string;
 }
 
 export interface ChallengeBatchInput {
@@ -143,6 +151,38 @@ export function submitBatchMsg(input: SubmitBatchInput): EncodeObject {
       anchorSignature: input.anchorSignature ? toBytes(input.anchorSignature) : EMPTY,
       validatorSetHash: input.validatorSetHash ? toBytes(input.validatorSetHash) : EMPTY,
       inboxEnd: input.inboxEnd === undefined ? 0n : big(input.inboxEnd),
+      rewardTo: input.rewardTo ?? "",
+    }),
+  };
+}
+
+/**
+ * Chain v3.3.0+: commit `committer` to a based batch before submitting it, so
+ * its reward is paid to `committer` (see `batchRewardCommitment`). Send it in
+ * an earlier block than the batch, then submit with `rewardTo: committer`.
+ */
+export function commitBatchRewardMsg(input: { committer: string; chainId: string; batch: SubmitBatchInput }): EncodeObject {
+  const b = input.batch;
+  const content = {
+    rollupId: b.rollupId,
+    batchIndex: big(b.batchIndex),
+    stateRoot: toBytes(b.stateRoot),
+    prevStateRoot: b.prevStateRoot ? toBytes(b.prevStateRoot) : EMPTY,
+    txCount: big(b.txCount),
+    dataHash: b.dataHash ? toBytes(b.dataHash) : EMPTY,
+    proof: b.proof ? toBytes(b.proof) : EMPTY,
+    withdrawalsRoot: b.withdrawalsRoot ? toBytes(b.withdrawalsRoot) : EMPTY,
+    anchorSignature: b.anchorSignature ? toBytes(b.anchorSignature) : EMPTY,
+    validatorSetHash: b.validatorSetHash ? toBytes(b.validatorSetHash) : EMPTY,
+    inboxEnd: b.inboxEnd === undefined ? 0n : big(b.inboxEnd),
+  };
+  return {
+    typeUrl: codecs.MsgCommitBatchReward.typeUrl,
+    value: codecs.MsgCommitBatchReward.fromPartial({
+      committer: input.committer,
+      rollupId: b.rollupId,
+      batchIndex: big(b.batchIndex),
+      commitment: batchRewardCommitment(input.chainId, content, input.committer),
     }),
   };
 }

@@ -63,6 +63,12 @@ export interface MsgSubmitBatch {
    * commitment. Zero for every other rollup.
    */
   inboxEnd: bigint;
+  /**
+   * Field 13 (chain v3.3.0+): who earns a based batch's reward; it must have
+   * committed to this exact batch with `MsgCommitBatchReward` in an earlier
+   * block (empty: the sequencer).
+   */
+  rewardTo?: string;
 }
 export interface MsgChallengeBatch {
   challenger: string;
@@ -226,6 +232,7 @@ export const MsgSubmitBatch = {
     if (message.anchorSignature.length !== 0) writer.uint32(82).bytes(message.anchorSignature);
     if (message.validatorSetHash.length !== 0) writer.uint32(90).bytes(message.validatorSetHash);
     if (message.inboxEnd !== 0n) writer.uint32(96).uint64(message.inboxEnd);
+    if (message.rewardTo) writer.uint32(106).string(message.rewardTo);
     return writer;
   },
   decode(input: BinaryReader | Uint8Array, length?: number): MsgSubmitBatch {
@@ -284,6 +291,9 @@ export const MsgSubmitBatch = {
         case 12:
           message.inboxEnd = reader.uint64();
           break;
+        case 13:
+          message.rewardTo = reader.string();
+          break;
         default:
           reader.skipType(tag & 7);
           break;
@@ -305,6 +315,7 @@ export const MsgSubmitBatch = {
       anchorSignature: object.anchorSignature ?? new Uint8Array(),
       validatorSetHash: object.validatorSetHash ?? new Uint8Array(),
       inboxEnd: object.inboxEnd ?? 0n,
+      ...(object.rewardTo ? { rewardTo: object.rewardTo } : {}),
     };
   },
 };
@@ -847,6 +858,23 @@ export const MsgSetRollupMembers = tableCodec<MsgSetRollupMembers>("MsgSetRollup
   [1, "creator", "string"],
   [2, "rollupId", "string"],
   [3, "members", "repeatedString"],
+]);
+/**
+ * Commits the sender to a based batch before it is submitted (chain v3.3.0+,
+ * `rdk-batch-rewards`): `commitment` is `batchRewardCommitment(chainId,
+ * batch, committer)`.
+ */
+export interface MsgCommitBatchReward {
+  committer: string;
+  rollupId: string;
+  batchIndex: bigint;
+  commitment: Uint8Array;
+}
+export const MsgCommitBatchReward = tableCodec<MsgCommitBatchReward>("MsgCommitBatchReward", [
+  [1, "committer", "string"],
+  [2, "rollupId", "string"],
+  [3, "batchIndex", "uint64"],
+  [4, "commitment", "bytes"],
 ]);
 export interface MsgSetRollupMembersResponse {
   epoch: bigint;
