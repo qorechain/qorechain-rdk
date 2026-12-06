@@ -180,7 +180,7 @@ describe("qorollup commands", () => {
 
 describe("qorollup receipt verify (a receipt someone handed you)", () => {
   const layerId = "layer-rollup-1";
-  const layerHeight = 42;
+  const layerHeight = 0; // a settlement anchor sits at layer height = batch index
   const stateRoot = "98d658fb28540a2eca2a8a5930c309a9c37f89979d48d025a72c36a77a74510d";
   const vsh = "aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899";
   const creator = "qor1creator0000000000000000000000000000000";
