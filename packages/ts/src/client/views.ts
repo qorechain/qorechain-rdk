@@ -50,6 +50,15 @@ export interface ParamsView {
   postedDataRetentionBlocks?: number;
   /** Bond a qledger-v1 batch submitter must hold, in uqor (v3.2.8+). */
   minSubmitterBond?: string;
+  /**
+   * Chain v3.3.0+ (`rdk-batch-rewards`), effective values: the share of a
+   * based zk rollup's data fees held for the prover, and of a based rollup
+   * without a validity proof for its proposer, in basis points (0 when
+   * `batchRewardsOff`). `undefined` from an older node.
+   */
+  proverRewardBps?: number;
+  proposerRewardBps?: number;
+  batchRewardsOff?: boolean;
 }
 
 /** A rollup's configuration and status. */
@@ -101,6 +110,8 @@ export interface RollupView {
   membersEpoch: number;
   /** Chain v3.2.8+: uqor deposited into a qledger-v1 rollup and not withdrawn. */
   depositPool: string;
+  /** Chain v3.3.0+: uqor of the rollup's data fees held for its next batches' submitters ("0" before). */
+  batchRewardPool?: string;
 }
 
 /** A settlement batch. */
@@ -144,6 +155,13 @@ export interface BatchView {
    * root with it modulo r (`withdrawalsRootMatches`), not byte for byte.
    */
   withdrawalsRootReduced: boolean;
+  /**
+   * Chain v3.3.0+ (`rdk-batch-rewards`), based rollups: the uqor of data fees
+   * the batch's inbox range earned its submitter, and what was paid when the
+   * batch became final ("0" when none; a rejected batch is never paid).
+   */
+  rewardClaim?: string;
+  rewardPaid?: string;
 }
 
 /** A rollup's inbox (chain v3.2.8+). Hex fields are as the node serves them. */
@@ -277,6 +295,12 @@ export function mapParamsView(raw: RawRecord): ParamsView {
       const v = pick(raw, "min_submitter_bond", "minSubmitterBond");
       return v === undefined || v === null || v === "" ? undefined : String(v);
     })(),
+    proverRewardBps: optNum(raw, "prover_reward_bps", "proverRewardBps"),
+    proposerRewardBps: optNum(raw, "proposer_reward_bps", "proposerRewardBps"),
+    batchRewardsOff: (() => {
+      const v = pick(raw, "batch_rewards_off", "batchRewardsOff");
+      return v === undefined || v === null || v === "" ? undefined : v === true || v === "true";
+    })(),
   };
 }
 
@@ -357,6 +381,7 @@ export function mapRollupView(raw: RawRecord): RollupView {
     })(),
     membersEpoch: num(pick(raw, "members_epoch", "membersEpoch")),
     depositPool: str(pick(raw, "deposit_pool", "depositPool"), "0"),
+    batchRewardPool: str(pick(raw, "batch_reward_pool", "batchRewardPool"), "0"),
   };
 }
 
@@ -378,5 +403,7 @@ export function mapBatchView(raw: RawRecord): BatchView {
     inboxStart: num(pick(raw, "inbox_start", "inboxStart")),
     inboxEnd: num(pick(raw, "inbox_end", "inboxEnd")),
     withdrawalsRootReduced: pick(raw, "withdrawals_root_reduced", "withdrawalsRootReduced") === true,
+    rewardClaim: str(pick(raw, "reward_claim", "rewardClaim"), "0"),
+    rewardPaid: str(pick(raw, "reward_paid", "rewardPaid"), "0"),
   };
 }

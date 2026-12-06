@@ -71,6 +71,7 @@ export * from "./zk";
 export * from "./inbox";
 export * from "./privpost";
 export * from "./qledger";
+export * from "./rewards";
 
 // Lifecycle: rollup/batch state-machine awareness and challenge-window math.
 export * from "./lifecycle/state-machine";
