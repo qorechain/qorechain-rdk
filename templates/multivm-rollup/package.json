@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "A QoreChain multi-VM rollup (EVM execution with EVM→CosmWasm cross-VM calls) demonstrating the cross-VM precompile.",
+  "description": "A QoreChain multi-VM rollup (EVM execution with EVM\u2192CosmWasm cross-VM calls) demonstrating the cross-VM precompile.",
   "scripts": {
     "create": "tsx src/create.ts",
     "submit-batch": "tsx src/submit-batch.ts",
@@ -22,5 +22,13 @@
     "@types/node": "^22.7.5",
     "tsx": "^4.19.0",
     "typescript": "^5.6.3"
+  },
+  "overrides": {
+    "@cosmjs/socket": {
+      "ws": "^7.5.14"
+    },
+    "viem": {
+      "ws": "^8.23.0"
+    }
   }
 }

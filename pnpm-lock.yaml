@@ -4,6 +4,10 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  viem>ws: ^8.23.0
+  '@cosmjs/socket>ws': ^7.5.14
+
 importers:
 
   .:
@@ -2185,8 +2189,8 @@ packages:
     resolution: {integrity: sha512-BN22B5eaMMI9UMtjrGd5g5eCYPpCPDUy0FJXbYsaT5zYxjFOckS53SQDE3pWkVoWpHXVb3BrYcEN4Twa55B5cA==}
     engines: {node: '>=0.10.0'}
 
-  ws@7.5.11:
-    resolution: {integrity: sha512-zS54Oen9bITtp7kp2XM3AydrCIq1D+HwJOuH+c+e4LfpL/lotP5osijd+UoMnxwAam1GN8R4KtLAyIrIcBNpiA==}
+  ws@7.5.14:
+    resolution: {integrity: sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -2197,8 +2201,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.20.1:
-    resolution: {integrity: sha512-It4dO0K5v//JtTXuPkfEOaI3uUN87iYPnqo/ZzqCoG3g8uhA66QUMs/SrM0YK7/NAu+r4LMh/9dq2A7k+rHs+w==}
+  ws@8.23.1:
+    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -2487,8 +2491,8 @@ snapshots:
   '@cosmjs/socket@0.38.1':
     dependencies:
       '@cosmjs/stream': 0.38.1
-      isomorphic-ws: 4.0.1(ws@7.5.11)
-      ws: 7.5.11
+      isomorphic-ws: 4.0.1(ws@7.5.14)
+      ws: 7.5.14
       xstream: 11.14.0
     transitivePeerDependencies:
       - bufferutil
@@ -2497,8 +2501,8 @@ snapshots:
   '@cosmjs/socket@0.39.0':
     dependencies:
       '@cosmjs/stream': 0.39.0
-      isomorphic-ws: 4.0.1(ws@7.5.11)
-      ws: 7.5.11
+      isomorphic-ws: 4.0.1(ws@7.5.14)
+      ws: 7.5.14
       xstream: 11.14.0
     transitivePeerDependencies:
       - bufferutil
@@ -3719,13 +3723,13 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  isomorphic-ws@4.0.1(ws@7.5.11):
+  isomorphic-ws@4.0.1(ws@7.5.14):
     dependencies:
-      ws: 7.5.11
+      ws: 7.5.14
 
-  isows@1.0.7(ws@8.20.1):
+  isows@1.0.7(ws@8.23.1):
     dependencies:
-      ws: 8.20.1
+      ws: 8.23.1
 
   joycon@3.1.1: {}
 
@@ -4189,9 +4193,9 @@ snapshots:
       '@scure/bip32': 1.7.0
       '@scure/bip39': 1.6.0
       abitype: 1.2.3(typescript@5.9.3)
-      isows: 1.0.7(ws@8.20.1)
+      isows: 1.0.7(ws@8.23.1)
       ox: 0.14.29(typescript@5.9.3)
-      ws: 8.20.1
+      ws: 8.23.1
     optionalDependencies:
       typescript: 5.9.3
     transitivePeerDependencies:
@@ -4272,9 +4276,9 @@ snapshots:
 
   word-wrap@1.2.5: {}
 
-  ws@7.5.11: {}
+  ws@7.5.14: {}
 
-  ws@8.20.1: {}
+  ws@8.23.1: {}
 
   xstream@11.14.0:
     dependencies:

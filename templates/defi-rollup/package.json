@@ -23,5 +23,13 @@
     "@types/node": "^22.7.5",
     "tsx": "^4.19.0",
     "typescript": "^5.6.3"
+  },
+  "overrides": {
+    "@cosmjs/socket": {
+      "ws": "^7.5.14"
+    },
+    "viem": {
+      "ws": "^8.23.0"
+    }
   }
 }
