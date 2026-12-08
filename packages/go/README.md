@@ -23,6 +23,17 @@ Surface (mirrors the TypeScript RDK modules):
   hybrid (post-quantum) through the QoreChain SDK when given a post-quantum
   keypair, classical otherwise.
 
+## Go version and dependencies
+
+Requires Go 1.26 or later. The Cosmos dependencies inherited through the
+QoreChain SDK are held at patched releases (cosmos-sdk v0.50.15, consensus
+engine v0.38.26, ibc-go v8.8.0, cosmossdk.io/math v1.5.3, cosmossdk.io/x/tx
+v0.13.8, grpc v1.83.2, golang.org/x/net v0.62.0); through Go's minimal version
+selection a consumer of this module gets at least these. One known advisory
+remains reachable and has no fixed version: the deprecated
+`golang.org/x/crypto/openpgp` package, imported by the cosmos-sdk keyring (only
+its package initialisation runs here; the RDK never parses OpenPGP data).
+
 ## Hybrid (post-quantum) signing
 
 Both QoreChain networks require the hybrid post-quantum signature (ML-DSA-87 +
