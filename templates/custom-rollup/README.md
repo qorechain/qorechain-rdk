@@ -28,20 +28,20 @@ Edit `.env`: set `QORE_NETWORK`, the `QORE_*_URL` endpoints, and your operator k
 ## Scripts
 
 ```sh
-pnpm create          # validate the config, show the cost, and create the rollup
-pnpm query-status    # read the rollup config and its latest settlement batch
-pnpm submit-batch    # submit a batch with a fraud proof
+pnpm run create        # validate the config, show the cost, and create the rollup
+pnpm run query-status  # read the rollup config and its latest settlement batch
+pnpm run submit-batch  # submit a batch with a fraud proof
 ```
 
 ## Operate
 
 ```sh
-pnpm doctor          # preflight: endpoints, network, config, signer, balance
-pnpm status          # rollup health: status, latest batch, challenge window
+pnpm run doctor        # preflight: endpoints, network, config, signer, balance
+pnpm run status        # rollup health: status, latest batch, challenge window
 ```
 
-`pnpm doctor` is a good first run — it verifies your `.env` is ready before you
-`pnpm create`. The standalone operator CLI `npx @qorechain/rdk-cli` (`qorollup`)
+`pnpm run doctor` is a good first run — it verifies your `.env` is ready before you
+`pnpm run create`. The standalone operator CLI `npx @qorechain/rdk-cli` (`qorollup`)
 does the same checks plus `watch`, `pause`, `resume`, and `stop` for a live rollup.
 
 ## Configuring the rollup

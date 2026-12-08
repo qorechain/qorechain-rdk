@@ -108,7 +108,9 @@ function bail(): never {
 function nextSteps(dir: string, pm: PackageManager, installed: boolean): string {
   const lines: string[] = [`cd ${dir}`];
   if (!installed) lines.push(`${pm} install`);
-  const run = pm === "npm" ? "npm run" : pm;
+  // Always "<pm> run": "pnpm create", "pnpm doctor" and "yarn create" are the
+  // package managers' own commands, not the project scripts.
+  const run = `${pm} run`;
   lines.push("# set QORE_* endpoints and your operator key in .env (see README)");
   lines.push(`${run} doctor         # preflight checks — run this before create`);
   lines.push(`${run} create         # create the rollup on the selected network`);

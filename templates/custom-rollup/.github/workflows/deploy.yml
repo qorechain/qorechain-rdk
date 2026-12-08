@@ -1,7 +1,7 @@
 # Deploy this rollup from CI.
 #
-# Manually triggered (workflow_dispatch). It runs `pnpm doctor` (preflight
-# checks) and then `pnpm create` (creates the rollup on the configured network).
+# Manually triggered (workflow_dispatch). It runs `pnpm run doctor` (preflight
+# checks) and then `pnpm run create` (creates the rollup on the configured network).
 #
 # Before running, set these repository secrets
 # (Settings -> Secrets and variables -> Actions):
@@ -59,7 +59,7 @@ jobs:
           QORE_EVM_RPC_URL: ${{ secrets.QORE_EVM_RPC_URL }}
           QORE_NETWORK: ${{ vars.QORE_NETWORK || 'testnet' }}
           QORE_ROLLUP_ID: ${{ vars.QORE_ROLLUP_ID }}
-        run: pnpm doctor
+        run: pnpm run doctor
 
       - name: Create rollup
         env:
@@ -69,4 +69,4 @@ jobs:
           QORE_EVM_RPC_URL: ${{ secrets.QORE_EVM_RPC_URL }}
           QORE_NETWORK: ${{ vars.QORE_NETWORK || 'testnet' }}
           QORE_ROLLUP_ID: ${{ vars.QORE_ROLLUP_ID }}
-        run: pnpm create
+        run: pnpm run create

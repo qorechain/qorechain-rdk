@@ -8,8 +8,8 @@ Includes a reference SNARK prover.
 > batch's proof when the batch is submitted, against a verification key
 > registered on the rollup, and no chain release up to v3.2.5 has a way to
 > register one: every zk batch is refused (code 21) after its fee is paid. Key
-> registration is planned for chain v3.2.7. Until then `pnpm create` works, and
-> `pnpm submit-batch` stops before sending anything.
+> registration is planned for chain v3.2.7. Until then `pnpm run create` works, and
+> `pnpm run submit-batch` stops before sending anything.
 
 ## Prerequisites
 
@@ -32,27 +32,27 @@ Edit `.env`: set `QORE_NETWORK`, the `QORE_*_URL` endpoints, and your operator k
 ## Scripts
 
 ```sh
-pnpm create          # validate the config, show the cost, and create the rollup
-pnpm query-status    # read the rollup config and its latest settlement batch
-pnpm submit-batch    # submit a batch with a SNARK proof
+pnpm run create        # validate the config, show the cost, and create the rollup
+pnpm run query-status  # read the rollup config and its latest settlement batch
+pnpm run submit-batch  # submit a batch with a SNARK proof
 ```
 
 ## Operate
 
 ```sh
-pnpm doctor          # preflight: endpoints, network, config, signer, balance
-pnpm status          # rollup health: status, latest batch, challenge window
+pnpm run doctor        # preflight: endpoints, network, config, signer, balance
+pnpm run status        # rollup health: status, latest batch, challenge window
 ```
 
-`pnpm doctor` is a good first run — it verifies your `.env` is ready before you
-`pnpm create`. The standalone operator CLI `npx @qorechain/rdk-cli` (`qorollup`)
+`pnpm run doctor` is a good first run — it verifies your `.env` is ready before you
+`pnpm run create`. The standalone operator CLI `npx @qorechain/rdk-cli` (`qorollup`)
 does the same checks plus `watch`, `pause`, `resume`, and `stop` for a live rollup.
 
 ## Reference SNARK prover
 
 `src/prover.ts` produces proof bytes from a tiny demo circuit
 (`circuits/multiplier.circom`, built with snarkjs; the artifacts are checked in
-under `circuits/artifacts/`, rebuild with `pnpm circuit:build` and the
+under `circuits/artifacts/`, rebuild with `pnpm run circuit:build` and the
 [`circom`](https://docs.circom.io/getting-started/installation/) compiler). It
 shows where a prover plugs in; it is not a proof the chain can accept. The
 chain verifies **Groth16 over BLS12-381** in gnark's binary encoding, against

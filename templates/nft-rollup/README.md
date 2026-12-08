@@ -28,21 +28,21 @@ Edit `.env`: set `QORE_NETWORK`, the `QORE_*_URL` endpoints, and your operator k
 ## Scripts
 
 ```sh
-pnpm create          # validate the config, show the cost, and create the rollup
-pnpm query-status    # read the rollup config and its latest settlement batch
-pnpm submit-batch    # submit an optimistic batch
+pnpm run create        # validate the config, show the cost, and create the rollup
+pnpm run query-status  # read the rollup config and its latest settlement batch
+pnpm run submit-batch  # submit an optimistic batch
 pnpm challenge       # check a batch; challenge it only if its root is provably wrong
 ```
 
 ## Operate
 
 ```sh
-pnpm doctor          # preflight: endpoints, network, config, signer, balance
-pnpm status          # rollup health: status, latest batch, challenge window
+pnpm run doctor        # preflight: endpoints, network, config, signer, balance
+pnpm run status        # rollup health: status, latest batch, challenge window
 ```
 
-`pnpm doctor` is a good first run — it verifies your `.env` is ready before you
-`pnpm create`. The standalone operator CLI `npx @qorechain/rdk-cli` (`qorollup`)
+`pnpm run doctor` is a good first run — it verifies your `.env` is ready before you
+`pnpm run create`. The standalone operator CLI `npx @qorechain/rdk-cli` (`qorollup`)
 does the same checks plus `watch`, `pause`, `resume`, and `stop` for a live rollup.
 
 ## Celestia DA — planned, not yet available
@@ -66,7 +66,7 @@ compatibility matrix on `.validate()` / `.build()`). A submitted batch is
 presumed valid and finalizes after its challenge window elapses, unless someone
 disputes it:
 
-1. `pnpm submit-batch` posts a batch optimistically (no validity proof). Its
+1. `pnpm run submit-batch` posts a batch optimistically (no validity proof). Its
    state root is the chain's **canonical transition root** of the batch's
    inputs (`batchTransitionRoot`); any other root is provably fraudulent.
 2. During the challenge window, `pnpm challenge` reads a batch from chain,
