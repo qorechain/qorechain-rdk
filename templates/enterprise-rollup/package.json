@@ -29,5 +29,11 @@
     "viem": {
       "ws": "^8.23.0"
     }
+  },
+  "pnpm": {
+    "overrides": {
+      "viem>ws": "^8.23.0",
+      "@cosmjs/socket>ws": "^7.5.14"
+    }
   }
 }
