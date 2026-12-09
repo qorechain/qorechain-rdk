@@ -45,7 +45,8 @@ rollup. No chain change; works against QoreChain v3.2.8.
 
 ## 0.9.0
 
-QoreChain v3.2.8 support (the testnet runs v3.2.8 since block 9,929,500; the
+QoreChain v3.2.8 support (the testnet runs v3.2.8 since block 9,929,500 and
+mainnet since block 4,273,000; the
 features below are refused on a network that has not applied it).
 
 ### Changed (QoreChain v3.2.8)

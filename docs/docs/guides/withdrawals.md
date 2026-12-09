@@ -34,9 +34,9 @@ Releases before 0.7.0 defaulted to SHA-256 and re-hashed each leaf. No chain
 construction uses that, so proofs built with those defaults never verified.
 :::
 
-:::note Deposits (L1 → L2) are out of scope
-This guide and the RDK cover **withdrawals only**. There is no deposit message in
-the module, so L1→L2 deposits are not part of this kit's surface.
+:::note Deposits (L1 → L2)
+This guide covers **withdrawals**. Deposits into a qledger-v1 rollup use
+`depositToRollup`; see [Rollup data](rollup-data.md).
 :::
 
 ## The flow
