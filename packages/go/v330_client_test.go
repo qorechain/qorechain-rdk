@@ -168,9 +168,9 @@ func TestV330KeyStructureFeesErrorsBurns(t *testing.T) {
 	f := loadV330(t)
 	for _, k := range f.KeyStructure {
 		pk := hx(t, k.PublicKey)
-		weak := IsWeakMLDSAPublicKey(pk)
+		weak := IsWeakMLDSAPublicKeyV1(pk)
 		if k.Algo == "mlkem1024" {
-			weak = IsWeakMLKEMPublicKey(pk)
+			weak = IsWeakMLKEMPublicKeyV1(pk)
 		}
 		if weak != k.Weak {
 			t.Errorf("%s: weak = %v, want %v", k.Name, weak, k.Weak)
@@ -313,3 +313,45 @@ func ioNop(s string) *nopBody { return &nopBody{strings.NewReader(s)} }
 type nopBody struct{ *strings.Reader }
 
 func (nopBody) Close() error { return nil }
+
+func TestKeyStructureRuleV2ChainVectors(t *testing.T) {
+	raw, err := os.ReadFile("testdata/key-structure-v2.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		ProbeMessage string                   `json:"probeMessage"`
+		Vectors      []map[string]interface{} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		t.Fatal(err)
+	}
+	if string(KeyStructureProbeMessage) != f.ProbeMessage {
+		t.Fatalf("probe message %q", KeyStructureProbeMessage)
+	}
+	truth := func(v interface{}) bool { return v == true || v == "True" }
+	for _, v := range f.Vectors {
+		name := v["Name"].(string)
+		pk, err := hex.DecodeString(v["PublicKey"].(string))
+		if err != nil {
+			t.Fatal(err)
+		}
+		kem := v["Algorithm"] == "ML-KEM-1024"
+		v1, v2 := IsWeakMLDSAPublicKeyV1(pk), IsWeakMLDSAPublicKey(pk)
+		if kem {
+			v1, v2 = IsWeakMLKEMPublicKeyV1(pk), IsWeakMLKEMPublicKey(pk)
+		}
+		if v1 != truth(v["WeakV1"]) || v2 != truth(v["WeakV2"]) {
+			t.Errorf("%s: v1 %v v2 %v, want %v %v", name, v1, v2, v["WeakV1"], v["WeakV2"])
+		}
+		if want, ok := v["ProbeForgerySha256"].(string); ok {
+			sum := sha256.Sum256(TrivialForgeryMLDSA87(pk, KeyStructureProbeMessage))
+			if hex.EncodeToString(sum[:]) != want {
+				t.Errorf("%s: forgery bytes differ", name)
+			}
+			if TrivialForgeryVerifiesMLDSA87(pk) != truth(v["ProbeForgeryVerifies"]) {
+				t.Errorf("%s: forgery verifies = %v", name, !truth(v["ProbeForgeryVerifies"]))
+			}
+		}
+	}
+}

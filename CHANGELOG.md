@@ -41,10 +41,14 @@ works against v3.2.8 and later; the batch reward messages need v3.3.0.
   `safe_to_resend` or `unknown`.
 - **Rollup creation burn events in both forms.** `parseRollupCreationBurns`
   reads the creation burn with or without `rollup_id` on the event.
-- **Post-quantum key structure check.** Before registering an ML-DSA key,
-  publishing an ML-KEM key or sealing a private post to one, the kit refuses a
-  key whose coefficients are not spread like a real key's, as the chain does
-  (pqc 230), so no fee is spent on it.
+- **Post-quantum key structure check (the chain's rule, version 2).** Before
+  registering an ML-DSA key, publishing an ML-KEM key or sealing a private
+  post to one, the kit refuses a key the chain refuses with pqc 230, so no fee
+  is spent on it: a polynomial of the public vector with fewer than 64 of its
+  256 coefficients in the expected range, or an ML-DSA-87 key that verifies a
+  trivial forgery. `isWeakMlDsaPublicKeyV1` / `isWeakMlKemPublicKeyV1` keep
+  version 1 on its own; the chain's own verdicts are in
+  `packages/_fixtures/key-structure-v2.json`.
 
 ### Changed
 

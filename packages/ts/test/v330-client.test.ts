@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../_fixtures/v330client.json";
+import v2Raw from "../../_fixtures/key-structure-v2.json";
+import { sha256 } from "@noble/hashes/sha2";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const v2 = v2Raw as { probeMessage: string; vectors: Array<Record<string, any>> };
 import {
   batchContentHash,
   batchRewardCommitment,
@@ -12,6 +17,11 @@ import {
   decodeSimulateError,
   isWeakMlDsaPublicKey,
   isWeakMlKemPublicKey,
+  isWeakMlDsaPublicKeyV1,
+  isWeakMlKemPublicKeyV1,
+  trivialForgeryMlDsa87,
+  trivialForgeryVerifiesMlDsa87,
+  KEY_STRUCTURE_PROBE_MESSAGE,
   minimumFeeAmount,
   parseRollupCreationBurns,
   checkBeforeResend,
@@ -77,11 +87,25 @@ describe("v3.3.0 client vectors (shared with every language)", () => {
   it("key structure rule", () => {
     for (const k of fixture.keyStructure) {
       const pk = hexToBytes(k.publicKey);
-      const weak = k.algo === "mlkem1024" ? isWeakMlKemPublicKey(pk) : isWeakMlDsaPublicKey(pk);
+      const weak = k.algo === "mlkem1024" ? isWeakMlKemPublicKeyV1(pk) : isWeakMlDsaPublicKeyV1(pk);
       expect(weak, k.name).toBe(k.weak);
     }
     const weakKem = fixture.keyStructure.find((k) => k.algo === "mlkem1024" && k.weak)!;
     expect(() => registerKemKeyMsg({ sender: "qor1x", publicKey: hexToBytes(weakKem.publicKey) })).toThrow(/no post-quantum protection/);
+  });
+
+  it("key structure rule v2 (the chain's own verdicts)", () => {
+    expect(new TextDecoder().decode(KEY_STRUCTURE_PROBE_MESSAGE)).toBe(v2.probeMessage);
+    for (const v of v2.vectors) {
+      const pk = hexToBytes(v.PublicKey);
+      const kem = v.Algorithm === "ML-KEM-1024";
+      expect(kem ? isWeakMlKemPublicKeyV1(pk) : isWeakMlDsaPublicKeyV1(pk), v.Name).toBe(String(v.WeakV1) === "True" || v.WeakV1 === true);
+      expect(kem ? isWeakMlKemPublicKey(pk) : isWeakMlDsaPublicKey(pk), v.Name).toBe(String(v.WeakV2) === "True" || v.WeakV2 === true);
+      if (v.ProbeForgerySha256 !== undefined) {
+        expect(bytesToHex(sha256(trivialForgeryMlDsa87(pk, KEY_STRUCTURE_PROBE_MESSAGE))), v.Name).toBe(v.ProbeForgerySha256);
+        expect(trivialForgeryVerifiesMlDsa87(pk), v.Name).toBe(String(v.ProbeForgeryVerifies) === "True" || v.ProbeForgeryVerifies === true);
+      }
+    }
   });
 
   it("default fees", () => {

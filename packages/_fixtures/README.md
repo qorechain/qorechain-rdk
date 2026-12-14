@@ -16,6 +16,10 @@ randomness: byte `i` of the stream is byte `i mod 32` of
 new and extended `rdk` messages, and BLS12-381 scalar canonical-input cases.
 The ML-KEM keys are derived from public test seeds; never use them for real data.
 
+`key-structure-v2.json` holds the chain's key structure rule verdicts
+(versions 1 and 2, and the trivial forgery bytes) for 31 keys, computed by the
+chain's own functions. Copies sit next to each language's tests.
+
 `v330client.json` holds the client vectors for chain v3.3.0 support: batch
 reward commitments and the reward message bytes (the `core_vector` case is the
 chain's own commitment vector), reward shares, the post-quantum key structure

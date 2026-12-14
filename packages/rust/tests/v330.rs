@@ -12,7 +12,11 @@ use qorechain_rdk::client::rest::RestClient;
 use qorechain_rdk::client::views::{map_batch_view, map_params_view, map_rollup_view};
 use qorechain_rdk::errors::decode_simulate_error;
 use qorechain_rdk::events::{parse_rollup_creation_burns, RawEvent};
-use qorechain_rdk::pqckeys::{is_weak_ml_dsa_public_key, is_weak_ml_kem_public_key};
+use qorechain_rdk::pqckeys::{
+    is_weak_ml_dsa_public_key, is_weak_ml_dsa_public_key_v1, is_weak_ml_kem_public_key,
+    is_weak_ml_kem_public_key_v1, trivial_forgery_ml_dsa_87, trivial_forgery_verifies_ml_dsa_87,
+    KEY_STRUCTURE_PROBE_MESSAGE,
+};
 use qorechain_rdk::rewards::{
     batch_content_hash, batch_reward_bps, batch_reward_commitment, batch_reward_share,
     expected_batch_reward,
@@ -204,8 +208,8 @@ fn key_structure_fees_errors_burns() {
     for k in v["keyStructure"].as_array().unwrap() {
         let pk = hx(&k["publicKey"]);
         let weak = match k["algo"].as_str().unwrap() {
-            "mldsa87" => is_weak_ml_dsa_public_key(&pk),
-            "mlkem1024" => is_weak_ml_kem_public_key(&pk),
+            "mldsa87" => is_weak_ml_dsa_public_key_v1(&pk),
+            "mlkem1024" => is_weak_ml_kem_public_key_v1(&pk),
             other => panic!("algo {other}"),
         };
         assert_eq!(weak, k["weak"].as_bool().unwrap(), "{}", k["name"]);
@@ -449,4 +453,50 @@ fn check_before_resend_reads_tx_then_sequence() {
     let r = c.check_before_resend("BEEF", Some(5)).unwrap();
     assert_eq!(r.status, ResendStatus::SequenceUsed);
     assert_eq!(r.current_sequence, Some(6));
+}
+
+#[test]
+fn key_structure_rule_v2_chain_vectors() {
+    use sha2::{Digest, Sha256};
+    let raw = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/key-structure-v2.json"
+    ))
+    .unwrap();
+    let v: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        KEY_STRUCTURE_PROBE_MESSAGE,
+        v["probeMessage"].as_str().unwrap().as_bytes()
+    );
+    let truth = |x: &Value| x == &Value::Bool(true) || x == "True";
+    for c in v["vectors"].as_array().unwrap() {
+        let name = c["Name"].as_str().unwrap();
+        let pk = hex::decode(c["PublicKey"].as_str().unwrap()).unwrap();
+        let kem = c["Algorithm"] == "ML-KEM-1024";
+        let (v1, v2) = if kem {
+            (
+                is_weak_ml_kem_public_key_v1(&pk),
+                is_weak_ml_kem_public_key(&pk),
+            )
+        } else {
+            (
+                is_weak_ml_dsa_public_key_v1(&pk),
+                is_weak_ml_dsa_public_key(&pk),
+            )
+        };
+        assert_eq!(
+            (v1, v2),
+            (truth(&c["WeakV1"]), truth(&c["WeakV2"])),
+            "{name}"
+        );
+        if let Some(want) = c.get("ProbeForgerySha256").and_then(|x| x.as_str()) {
+            let forgery = trivial_forgery_ml_dsa_87(&pk, KEY_STRUCTURE_PROBE_MESSAGE);
+            assert_eq!(hex::encode(Sha256::digest(&forgery)), want, "{name}");
+            assert_eq!(
+                trivial_forgery_verifies_ml_dsa_87(&pk),
+                truth(&c["ProbeForgeryVerifies"]),
+                "{name}"
+            );
+        }
+    }
 }

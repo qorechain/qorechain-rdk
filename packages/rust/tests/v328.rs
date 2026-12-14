@@ -866,6 +866,24 @@ fn v328_tx_methods_check_their_inputs() {
     c.unbond_rollup_submitter("r", &o).unwrap();
     c.set_rollup_members("r", vec![s("qor1a"), s("qor1b")], &o)
         .unwrap();
-    c.register_kem_key(&[7u8; 1568], &o).unwrap();
+    let honest_kem: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/v330client.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let honest_kem = honest_kem["keyStructure"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["name"] == "mlkem1024_honest")
+        .unwrap()["publicKey"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    c.register_kem_key(&hex::decode(honest_kem).unwrap(), &o)
+        .unwrap();
     assert!(node.posted());
 }

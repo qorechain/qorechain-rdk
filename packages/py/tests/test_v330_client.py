@@ -117,11 +117,43 @@ def test_shares_and_expected_reward():
     assert str(expected_batch_reward(e["posts"], e["bps"], fee_per_byte=e["feePerByte"])) == e["reward"]
 
 
+from qorrdk.pqckeys import is_weak_ml_dsa_public_key_v1, is_weak_ml_kem_public_key_v1  # noqa: E402
+
+
 def test_key_structure_rule():
     for k in V330["keyStructure"]:
         pk = bytes.fromhex(k["publicKey"])
-        weak = is_weak_ml_kem_public_key(pk) if k["algo"] == "mlkem1024" else is_weak_ml_dsa_public_key(pk)
+        weak = is_weak_ml_kem_public_key_v1(pk) if k["algo"] == "mlkem1024" else is_weak_ml_dsa_public_key_v1(pk)
         assert weak is k["weak"], k["name"]
+
+
+def test_key_structure_rule_v2_chain_vectors():
+    import hashlib
+    import json
+    from pathlib import Path
+
+    from qorrdk.pqckeys import (
+        KEY_STRUCTURE_PROBE_MESSAGE,
+        trivial_forgery_ml_dsa_87,
+        trivial_forgery_verifies_ml_dsa_87,
+    )
+
+    data = json.loads((Path(__file__).parent / "key-structure-v2.json").read_text())
+    assert KEY_STRUCTURE_PROBE_MESSAGE.decode() == data["probeMessage"]
+
+    def truth(v):
+        return v is True or v == "True"
+
+    for v in data["vectors"]:
+        pk = bytes.fromhex(v["PublicKey"])
+        kem = v["Algorithm"] == "ML-KEM-1024"
+        v1 = is_weak_ml_kem_public_key_v1(pk) if kem else is_weak_ml_dsa_public_key_v1(pk)
+        v2 = is_weak_ml_kem_public_key(pk) if kem else is_weak_ml_dsa_public_key(pk)
+        assert (v1, v2) == (truth(v["WeakV1"]), truth(v["WeakV2"])), v["Name"]
+        if "ProbeForgerySha256" in v:
+            forgery = trivial_forgery_ml_dsa_87(pk, KEY_STRUCTURE_PROBE_MESSAGE)
+            assert hashlib.sha256(forgery).hexdigest() == v["ProbeForgerySha256"], v["Name"]
+            assert trivial_forgery_verifies_ml_dsa_87(pk) is truth(v["ProbeForgeryVerifies"]), v["Name"]
 
 
 def test_default_fees():

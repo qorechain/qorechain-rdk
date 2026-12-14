@@ -149,8 +149,8 @@ class V330Test {
         for (JsonNode k : V.get("keyStructure")) {
             byte[] pk = hx(k.get("publicKey"));
             boolean weak = "mldsa87".equals(k.get("algo").asText())
-                    ? PqcKeys.isWeakMlDsaPublicKey(pk)
-                    : PqcKeys.isWeakMlKemPublicKey(pk);
+                    ? PqcKeys.isWeakMlDsaPublicKeyV1(pk)
+                    : PqcKeys.isWeakMlKemPublicKeyV1(pk);
             assertEquals(k.get("weak").asBoolean(), weak, k.get("name").asText());
         }
         for (JsonNode f : V.get("fees")) {
@@ -281,5 +281,30 @@ class V330Test {
         Resend.Check check = c.checkBeforeResend(e.txHash, e.signedSequence);
         assertEquals(Resend.Status.SAFE_TO_RESEND, check.status);
         assertFalse(check.txHash.isEmpty());
+    }
+
+    @Test
+    void keyStructureRuleV2ChainVectors() throws Exception {
+        JsonNode f;
+        try (java.io.InputStream in = V330Test.class.getResourceAsStream("/key-structure-v2.json")) {
+            f = new com.fasterxml.jackson.databind.ObjectMapper().readTree(in);
+        }
+        assertEquals(f.get("probeMessage").asText(), new String(PqcKeys.KEY_STRUCTURE_PROBE_MESSAGE, java.nio.charset.StandardCharsets.US_ASCII));
+        java.util.function.Predicate<JsonNode> truth = n -> n.isBoolean() ? n.asBoolean() : "True".equals(n.asText());
+        for (JsonNode v : f.get("vectors")) {
+            String name = v.get("Name").asText();
+            byte[] pk = java.util.HexFormat.of().parseHex(v.get("PublicKey").asText());
+            boolean kem = "ML-KEM-1024".equals(v.get("Algorithm").asText());
+            boolean v1 = kem ? PqcKeys.isWeakMlKemPublicKeyV1(pk) : PqcKeys.isWeakMlDsaPublicKeyV1(pk);
+            boolean v2 = kem ? PqcKeys.isWeakMlKemPublicKey(pk) : PqcKeys.isWeakMlDsaPublicKey(pk);
+            assertEquals(truth.test(v.get("WeakV1")), v1, name);
+            assertEquals(truth.test(v.get("WeakV2")), v2, name);
+            if (v.has("ProbeForgerySha256")) {
+                byte[] forgery = PqcKeys.trivialForgeryMlDsa87(pk, PqcKeys.KEY_STRUCTURE_PROBE_MESSAGE);
+                byte[] sum = java.security.MessageDigest.getInstance("SHA-256").digest(forgery);
+                assertEquals(v.get("ProbeForgerySha256").asText(), java.util.HexFormat.of().formatHex(sum), name);
+                assertEquals(truth.test(v.get("ProbeForgeryVerifies")), PqcKeys.trivialForgeryVerifiesMlDsa87(pk), name);
+            }
+        }
     }
 }
