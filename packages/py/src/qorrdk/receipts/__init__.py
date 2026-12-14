@@ -284,6 +284,19 @@ def _receipt_from_parts(
     )
 
 
+def no_anchor_message(rollup_id: str, batch_index: int) -> str:
+    """Why a batch has no settlement receipt when its layer holds no anchor:
+    a batch submitted without the rollup creator's ML-DSA-87 anchor signature
+    writes no state anchor, so it can never yield a receipt (the node answers
+    404 for the layer's anchors)."""
+    return (
+        f'batch {batch_index} of rollup "{rollup_id}" has no state anchor: it was submitted '
+        "without the rollup creator's ML-DSA-87 anchor signature, so it can never yield a "
+        "settlement receipt. Submit later batches with the creator's anchor signature (the kit "
+        "adds it when the creator's post-quantum key signs)."
+    )
+
+
 def build_settlement_receipt(
     client: "RdkClient",
     rollup_id: str,
@@ -314,7 +327,14 @@ def build_settlement_receipt(
         bytes_to_hex(decode_wire_bytes(batch.state_root)) if batch.state_root else ""
     )
 
-    anchors = client.rest.get_anchors(rollup.layer_id)
+    from ..qledger.batch import is_http_not_found
+
+    try:
+        anchors = client.rest.get_anchors(rollup.layer_id)
+    except RuntimeError as err:
+        if is_http_not_found(err):
+            raise ValueError(no_anchor_message(rollup_id, batch_index)) from err
+        raise
     covering = next(
         # A settlement anchor's layer height is its batch index: an anchor for
         # another index with the same root does not cover this batch.
@@ -327,9 +347,14 @@ def build_settlement_receipt(
         ),
         None,
     )
-    anchor = covering or client.rest.get_latest_anchor(rollup.layer_id)
+    try:
+        anchor = covering or client.rest.get_latest_anchor(rollup.layer_id)
+    except RuntimeError as err:
+        if is_http_not_found(err):
+            raise ValueError(no_anchor_message(rollup_id, batch_index)) from err
+        raise
     if not anchor.state_root:
-        raise ValueError(f'no state anchor found for layer "{rollup.layer_id}"')
+        raise ValueError(no_anchor_message(rollup_id, batch_index))
     if covering is None:
         raise ValueError(
             f"no anchor commits batch {batch_index}'s state root yet "
@@ -691,6 +716,7 @@ def verify_settlement_receipt(
 
 __all__ = [
     "RECEIPT_ALGORITHM",
+    "no_anchor_message",
     "RECEIPT_VERSION",
     "SUPPORTED_RECEIPT_VERSIONS",
     "receipt_schema_error",

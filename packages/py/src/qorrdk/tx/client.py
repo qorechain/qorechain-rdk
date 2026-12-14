@@ -29,7 +29,7 @@ import hashlib
 import json
 import time
 from dataclasses import dataclass
-from typing import Any, Optional, Protocol, runtime_checkable
+from typing import Any, Optional, Protocol, Union, runtime_checkable
 
 from google.protobuf.any_pb2 import Any as PbAny
 from cosmpy.protos.cosmos.base.v1beta1.coin_pb2 import Coin
@@ -66,22 +66,53 @@ from ..utils.bytes import to_bytes
 from ..zk import is_data_hash_chain_bound, zk_public_input_errors
 from ..qledger.batch import is_http_not_found, qledger_batch_errors
 from ..lifecycle.state_machine import assert_rollup_action
+from ..errors import DecodedSimulateError, decode_simulate_error
+from ..pqckeys import assert_pqc_key_structure
 from . import messages as msgs
+from .fees import DEFAULT_GAS_LIMIT, minimum_fee_amount
 from .messages import EncodedMsg
+from .resend import BroadcastUncertainError, ResendCheck, check_before_resend as _check_before_resend
 
-_DEFAULT_GAS_LIMIT = 200000
-_DEFAULT_FEE_AMOUNT = "5000"
+_DEFAULT_GAS_LIMIT = DEFAULT_GAS_LIMIT
 _FEE_DENOM = "uqor"
 
 
 @dataclass
 class TxOptions:
-    """Per-transaction overrides for gas, fee, and memo."""
+    """Per-transaction overrides for gas, fee, and memo.
+
+    ``fee_amount`` defaults to the networks' minimum for ``gas_limit``
+    (0.1 uqor per gas, rounded up: 20000 uqor for the default 200000 gas);
+    both networks refuse a lower fee before inclusion (code 13).
+    """
 
     gas_limit: int = _DEFAULT_GAS_LIMIT
-    fee_amount: str = _DEFAULT_FEE_AMOUNT
+    fee_amount: Optional[str] = None
     fee_denom: str = _FEE_DENOM
     memo: str = ""
+
+    def effective_fee_amount(self) -> str:
+        """The fee this transaction pays: ``fee_amount``, else the minimum for ``gas_limit``."""
+        if self.fee_amount is not None and str(self.fee_amount) != "":
+            return str(self.fee_amount)
+        return str(minimum_fee_amount(self.gas_limit))
+
+
+class SimulateRefusedError(RuntimeError):
+    """A refusal at fee simulation, decoded to the rdk/pqc code it names.
+    Nothing was sent and no fee was taken."""
+
+    def __init__(self, decoded: DecodedSimulateError) -> None:
+        hint = f" ({decoded.hint})" if decoded.hint else ""
+        super().__init__(
+            f"{decoded.message}{hint} [{decoded.codespace} {decoded.code}; refused at fee "
+            "simulation, nothing was sent]"
+        )
+        self.code = decoded.code
+        self.codespace = decoded.codespace
+        self.kind = decoded.kind
+        self.hint = decoded.hint
+        self.raw_log = decoded.raw
 
 
 @dataclass
@@ -174,6 +205,10 @@ _PQC_REGISTRATION_TYPES = frozenset(
 _ML_DSA_87_ALGORITHM_ID = 1
 #: The pqc codespace's "key already registered" refusal.
 _PQC_ALREADY_REGISTERED_CODE = 7
+#: The pqc codespace's "proof of possession does not verify" (chain v3.3.0).
+_PQC_POP_INVALID_CODE = 231
+#: The pqc codespace's weak-key refusal (chain v3.3.0).
+_PQC_WEAK_KEY_CODE = 230
 #: The fixed fee of the key registration sent ahead of a keyless account's
 #: first transaction.
 _PQC_REGISTRATION_GAS = 600000
@@ -308,7 +343,7 @@ class RdkTxClient:
             sequence=sequence,
         )
         fee = Fee(
-            amount=[Coin(denom=opts.fee_denom, amount=opts.fee_amount)],
+            amount=[Coin(denom=opts.fee_denom, amount=opts.effective_fee_amount())],
             gas_limit=opts.gas_limit,
         )
         auth_info = AuthInfo(signer_infos=[signer_info], fee=fee)
@@ -391,7 +426,7 @@ class RdkTxClient:
             pqc_keypair=self._pqc_keypair,
             messages=[{"type_url": m.type_url, "value": m.value} for m in encoded],
             fee={
-                "amount": [{"denom": opts.fee_denom, "amount": opts.fee_amount}],
+                "amount": [{"denom": opts.fee_denom, "amount": opts.effective_fee_amount()}],
                 "gas": opts.gas_limit,
             },
             chain_id=self._chain_id,
@@ -471,6 +506,9 @@ class RdkTxClient:
             payload,
         )
         if not resp.ok:
+            decoded = decode_simulate_error(resp.body_text or "")
+            if decoded.code != 0:
+                raise SimulateRefusedError(decoded)
             raise RuntimeError(
                 f"simulate failed: {resp.status} {resp.status_text}: {resp.body_text}"
             )
@@ -489,7 +527,7 @@ class RdkTxClient:
             tx_bytes = self.sign_tx(
                 encoded, account_number=account_number, sequence=sequence, opts=opts
             )
-            return self._post_tx(tx_bytes)
+            return self._post_tx(tx_bytes, sequence=sequence)
         # Since chain v3.2.3 (``pqc-keyless-extension-closed``) a key carried in
         # the signature extension is no longer registered on first use: an
         # account without a registered key may send only a registration.
@@ -511,6 +549,9 @@ class RdkTxClient:
         """
         keypair = self._pqc_keypair
         assert keypair is not None
+        # The chain refuses a key without post-quantum structure (pqc 230):
+        # catch it before the fee.
+        assert_pqc_key_structure(bytes(keypair.public_key), "ml-dsa", "signing key")
         proof = sign_proof_of_possession(
             chain_id=self._chain_id,
             account=self.address,
@@ -531,15 +572,104 @@ class RdkTxClient:
             fee_denom=_FEE_DENOM,
         )
         result = self._broadcast_hybrid(encoded, fee)
-        if not _is_ok_or_already_registered(result.code, result.raw):
-            raise RuntimeError(
-                f"registering this account's post-quantum key failed "
-                f"(code {result.code}): {result.raw_log}"
-            )
+        self._check_registration_result(result.code, result.raw, result.raw_log)
         if result.code == 0:
             self._wait_for_inclusion(result.tx_hash)
         self._include_pqc_public_key = False
         return result
+
+    def _check_registration_result(self, code: int, raw: Any, raw_log: str, where: str = "") -> None:
+        """Raise for a refused registration; on "already registered" (pqc 7)
+        the key on chain must be this client's key."""
+        codespace = raw.get("codespace", "") if isinstance(raw, dict) else ""
+        pqc = codespace in ("", "pqc")
+        if code == 0:
+            return
+        if code == _PQC_ALREADY_REGISTERED_CODE and pqc:
+            self._assert_registered_key_is_mine()
+            return
+        if code == _PQC_POP_INVALID_CODE and pqc:
+            raise RuntimeError(
+                "the chain refused the post-quantum key registration: its proof of possession "
+                "is missing or does not verify (pqc 231). A missing proof is refused in CheckTx with no fee "
+                "charged; an invalid proof that reaches a block costs the fee. The registration must carry the "
+                "key's own signature over its proof bytes for this chain id and account; update "
+                "the kit and try once more, do not retry in a loop."
+            )
+        if code == _PQC_WEAK_KEY_CODE and pqc:
+            raise RuntimeError(
+                "the chain refused the post-quantum key as having no post-quantum structure "
+                "(pqc 230); generate a new key pair"
+            )
+        raise RuntimeError(
+            f"registering this account's post-quantum key failed{where} (code {code}): {raw_log}"
+            f"{' [' + codespace + ']' if codespace else ''}"
+        )
+
+    def _assert_registered_key_is_mine(self) -> None:
+        keypair = self._pqc_keypair
+        assert keypair is not None
+        resp = self._transport(
+            "GET",
+            f"{self._rest}/qorechain/pqc/v1/account/{self.address}",
+            {"accept": "application/json"},
+            None,
+        )
+        if resp.status == 404:
+            return
+        if not resp.ok:
+            raise RuntimeError(
+                f"could not read the registered post-quantum key: {resp.status} {resp.status_text}"
+            )
+        body = resp.json() or {}
+        account = body.get("account", body) if isinstance(body, dict) else {}
+        on_chain = account.get("public_key", "") if isinstance(account, dict) else ""
+        try:
+            on_chain_bytes = base64.b64decode(on_chain) if on_chain else b""
+        except (ValueError, TypeError):
+            on_chain_bytes = b""
+        if on_chain_bytes and on_chain_bytes != bytes(keypair.public_key):
+            raise RuntimeError(
+                f"account {self.address} already has a different post-quantum key on chain, so "
+                "every hybrid transaction signed with this key would be refused. Sign with the "
+                "registered key, or replace it with MsgRotatePQCKey (signed hybrid with the "
+                "registered key)."
+            )
+
+    def check_before_resend(
+        self,
+        tx: Union[BroadcastUncertainError, str],
+        signed_sequence: Optional[int] = None,
+    ) -> ResendCheck:
+        """Before sending again a transaction whose outcome is unknown (a
+        :class:`~qorrdk.tx.resend.BroadcastUncertainError`: a timeout, or a node
+        that stopped answering during a halt), ask whether it landed: by its
+        hash first, then by whether the account's sequence moved past the one
+        it was signed at. Resend only on ``"safe_to_resend"``."""
+        if isinstance(tx, BroadcastUncertainError):
+            tx_hash, seq = tx.tx_hash, tx.signed_sequence
+        else:
+            tx_hash, seq = tx, signed_sequence
+
+        def find_tx(h: str) -> Optional[dict]:
+            resp = self._transport(
+                "GET", f"{self._rest}/cosmos/tx/v1beta1/txs/{h}", {"accept": "application/json"}, None
+            )
+            if resp.status == 404 or (not resp.ok and resp.status == 400):
+                return None
+            if not resp.ok:
+                raise RuntimeError(f"could not look up transaction {h}: {resp.status} {resp.status_text}")
+            body = resp.json() or {}
+            t = body.get("tx_response", body)
+            return {"code": int(t.get("code", 0)), "height": int(t.get("height", 0))}
+
+        return _check_before_resend(
+            find_tx=find_tx,
+            current_sequence=lambda a: self.fetch_account(a)[1],
+            address=self.address,
+            tx_hash=tx_hash,
+            signed_sequence=seq,
+        )
 
     def _wait_for_inclusion(self, tx_hash: str) -> None:
         """Wait until ``tx_hash`` is in a block and check it was not refused."""
@@ -551,11 +681,7 @@ class RdkTxClient:
                 body = resp.json() or {}
                 tx = body.get("tx_response", body)
                 code = int(tx.get("code", 0))
-                if not _is_ok_or_already_registered(code, tx):
-                    raise RuntimeError(
-                        f"registering this account's post-quantum key failed in block "
-                        f"(code {code}): {tx.get('raw_log', '')}"
-                    )
+                self._check_registration_result(code, tx, str(tx.get("raw_log", "")), " in block")
                 return
             if time.monotonic() >= deadline:
                 raise RuntimeError(
@@ -582,12 +708,15 @@ class RdkTxClient:
                 opts=opts,
                 sign_bytes_version=version,
             )
-            return self._post_tx(built.tx_raw_bytes)
+            return self._post_tx(built.tx_raw_bytes, sequence=sequence)
 
         auto = self._sign_bytes_version == "auto"
         try:
             result = attempt(self.resolve_sign_bytes_version())
         except RuntimeError as err:
+            # An unknown outcome is never retried: the first one may land.
+            if isinstance(err, BroadcastUncertainError):
+                raise
             if not (auto and is_hybrid_signature_rejection(err)):
                 raise
         else:
@@ -595,20 +724,40 @@ class RdkTxClient:
                 return result
         return attempt(self.resolve_sign_bytes_version("auto", force_refresh=True))
 
-    def _post_tx(self, tx_bytes: bytes) -> BroadcastResult:
-        """POST signed ``TxRaw`` bytes to ``/cosmos/tx/v1beta1/txs`` (SYNC)."""
+    def _post_tx(self, tx_bytes: bytes, *, sequence: Optional[int] = None) -> BroadcastResult:
+        """POST signed ``TxRaw`` bytes to ``/cosmos/tx/v1beta1/txs`` (SYNC).
+
+        A transport failure (timeout, refused connection) or a gateway error
+        (5xx, 408) leaves the outcome unknown: the transaction may still be
+        included. That raises :class:`~qorrdk.tx.resend.BroadcastUncertainError`
+        with the transaction's hash and signed sequence, never a plain error a
+        caller might retry blindly.
+        """
         payload = json.dumps(
             {
                 "tx_bytes": base64.b64encode(tx_bytes).decode("ascii"),
                 "mode": "BROADCAST_MODE_SYNC",
             }
         )
-        resp = self._transport(
-            "POST",
-            f"{self._rest}/cosmos/tx/v1beta1/txs",
-            {"content-type": "application/json", "accept": "application/json"},
-            payload,
-        )
+        tx_hash = hashlib.sha256(tx_bytes).hexdigest().upper()
+        try:
+            resp = self._transport(
+                "POST",
+                f"{self._rest}/cosmos/tx/v1beta1/txs",
+                {"content-type": "application/json", "accept": "application/json"},
+                payload,
+            )
+        except Exception as err:  # transport failure: outcome unknown
+            raise BroadcastUncertainError(
+                address=self.address, tx_hash=tx_hash, signed_sequence=sequence, cause=err
+            ) from err
+        if not resp.ok and (resp.status >= 500 or resp.status == 408):
+            raise BroadcastUncertainError(
+                address=self.address,
+                tx_hash=tx_hash,
+                signed_sequence=sequence,
+                cause=f"{resp.status} {resp.status_text}",
+            )
         if not resp.ok:
             raise RuntimeError(
                 f"broadcast failed: {resp.status} {resp.status_text}: {resp.body_text}"

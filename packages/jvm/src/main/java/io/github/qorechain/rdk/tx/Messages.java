@@ -17,6 +17,8 @@ public final class Messages {
 
     public static final String TYPE_URL_MSG_CREATE_ROLLUP = TYPE_URL_PREFIX + "MsgCreateRollup";
     public static final String TYPE_URL_MSG_SUBMIT_BATCH = TYPE_URL_PREFIX + "MsgSubmitBatch";
+    public static final String TYPE_URL_MSG_COMMIT_BATCH_REWARD = TYPE_URL_PREFIX + "MsgCommitBatchReward";
+    public static final String TYPE_URL_MSG_CLAIM_BATCH_REWARD = TYPE_URL_PREFIX + "MsgClaimBatchReward";
     public static final String TYPE_URL_MSG_CHALLENGE_BATCH = TYPE_URL_PREFIX + "MsgChallengeBatch";
     public static final String TYPE_URL_MSG_RESOLVE_CHALLENGE = TYPE_URL_PREFIX + "MsgResolveChallenge";
     public static final String TYPE_URL_MSG_PAUSE_ROLLUP = TYPE_URL_PREFIX + "MsgPauseRollup";
@@ -116,6 +118,15 @@ public final class Messages {
          * other rollup. A uint64, read unsigned.
          */
         public long inboxEnd = 0;
+        /** Field 10: the rollup creator's ML-DSA-87 anchor signature (empty when not anchored). */
+        public byte[] anchorSignature = empty();
+        /** Field 11: the validator set hash the anchor signs over. */
+        public byte[] validatorSetHash = empty();
+        /**
+         * Field 13 (chain v3.3.0+, based rollups): who the batch's reward is paid to. The account
+         * must have committed to this exact batch in an earlier block ({@link MsgCommitBatchReward}).
+         */
+        public String rewardTo = "";
 
         @Override
         public String typeUrl() {
@@ -134,9 +145,105 @@ public final class Messages {
             w.writeBytes(7, dataHash);
             w.writeBytes(8, proof);
             w.writeBytes(9, withdrawalsRoot);
+            w.writeBytes(10, anchorSignature);
+            w.writeBytes(11, validatorSetHash);
             w.writeUint64(12, inboxEnd);
+            w.writeString(13, rewardTo);
             return w.toByteArray();
         }
+    }
+
+    /**
+     * Commits {@code committer} to a based batch before it is submitted (chain v3.3.0+), so its
+     * reward can be paid to {@code committer}. Build it with {@link #commitBatchRewardMsg}.
+     */
+    public static final class MsgCommitBatchReward implements Msg {
+        public String committer = "";
+        public String rollupId = "";
+        public long batchIndex = 0;
+        /** {@code BatchRewards.commitment(chainId, batch, committer)}. */
+        public byte[] commitment = empty();
+
+        @Override
+        public String typeUrl() {
+            return TYPE_URL_MSG_COMMIT_BATCH_REWARD;
+        }
+
+        @Override
+        public byte[] marshal() {
+            ProtoWriter w = new ProtoWriter();
+            w.writeString(1, committer);
+            w.writeString(2, rollupId);
+            w.writeUint64(3, batchIndex);
+            w.writeBytes(4, commitment);
+            return w.toByteArray();
+        }
+    }
+
+    /**
+     * Claims a finalized based batch's reward for the account that committed to it, when the
+     * submission did not name it (chain v3.3.0+).
+     */
+    public static final class MsgClaimBatchReward implements Msg {
+        public String claimer = "";
+        public String rollupId = "";
+        public long batchIndex = 0;
+
+        @Override
+        public String typeUrl() {
+            return TYPE_URL_MSG_CLAIM_BATCH_REWARD;
+        }
+
+        @Override
+        public byte[] marshal() {
+            ProtoWriter w = new ProtoWriter();
+            w.writeString(1, claimer);
+            w.writeString(2, rollupId);
+            w.writeUint64(3, batchIndex);
+            return w.toByteArray();
+        }
+    }
+
+    /** The answer to {@link MsgClaimBatchReward}: the uqor paid (a uint64, read unsigned). */
+    public static final class MsgClaimBatchRewardResponse {
+        public long paid;
+
+        public static MsgClaimBatchRewardResponse decode(byte[] bytes) {
+            MsgClaimBatchRewardResponse m = new MsgClaimBatchRewardResponse();
+            ProtoReader r = new ProtoReader(bytes);
+            while (r.hasMore()) {
+                int tag = r.readTag();
+                if (tag == (1 << 3)) {
+                    m.paid = r.readVarint();
+                } else {
+                    r.skip(tag & 7);
+                }
+            }
+            return m;
+        }
+    }
+
+    /**
+     * Chain v3.3.0+: commit {@code committer} to a based batch before submitting it. Send it in an
+     * earlier block than the batch, then submit with {@code rewardTo = committer}.
+     */
+    public static MsgCommitBatchReward commitBatchRewardMsg(String committer, String chainId, SubmitBatchInput batch) {
+        MsgSubmitBatch b = submitBatchMsg(batch);
+        MsgCommitBatchReward m = new MsgCommitBatchReward();
+        m.committer = committer;
+        m.rollupId = b.rollupId;
+        m.batchIndex = b.batchIndex;
+        m.commitment = io.github.qorechain.rdk.rewards.BatchRewards.commitment(chainId, b, committer);
+        return m;
+    }
+
+    /** Chain v3.3.0+: claim a finalized based batch's reward for the account that committed to it. */
+    public static MsgClaimBatchReward claimBatchRewardMsg(String claimer, String rollupId, long batchIndex) {
+        MsgClaimBatchReward m = new MsgClaimBatchReward();
+        m.claimer = claimer;
+        m.rollupId = rollupId;
+        m.batchIndex = batchIndex;
+        return m;
     }
 
     /** Challenges an optimistic batch with a fraud proof. */
@@ -652,6 +759,15 @@ public final class Messages {
          * Inbox.inboxRangeHash}, or {@code RestClient.getInbox(rollupId, inboxEnd)}).
          */
         public long inboxEnd;
+        /** The rollup creator's ML-DSA-87 anchor signature (empty when the batch is not anchored). */
+        public byte[] anchorSignature;
+        /** The validator set hash the anchor signs over. */
+        public byte[] validatorSetHash;
+        /**
+         * Chain v3.3.0+, based rollups: who the batch's reward is paid to. The account must have
+         * committed to this exact batch in an earlier block ({@link #commitBatchRewardMsg}).
+         */
+        public String rewardTo;
     }
 
     public static MsgSubmitBatch submitBatchMsg(SubmitBatchInput in) {
@@ -666,6 +782,9 @@ public final class Messages {
         m.proof = orEmpty(in.proof);
         m.withdrawalsRoot = orEmpty(in.withdrawalsRoot);
         m.inboxEnd = in.inboxEnd;
+        m.anchorSignature = orEmpty(in.anchorSignature);
+        m.validatorSetHash = orEmpty(in.validatorSetHash);
+        m.rewardTo = in.rewardTo == null ? "" : in.rewardTo;
         return m;
     }
 
@@ -850,6 +969,9 @@ public final class Messages {
 
     /** {@link #registerKemKeyMsg(String, byte[])} with an explicit algorithm id. */
     public static MsgRegisterKEMKey registerKemKeyMsg(String sender, byte[] publicKey, int algorithmId) {
+        if (io.github.qorechain.rdk.pqckeys.PqcKeys.isWeakMlKemPublicKey(publicKey)) {
+            throw new IllegalArgumentException(io.github.qorechain.rdk.pqckeys.PqcKeys.WEAK_KEY_MESSAGE);
+        }
         MsgRegisterKEMKey m = new MsgRegisterKEMKey();
         m.sender = sender;
         m.algorithmId = algorithmId;

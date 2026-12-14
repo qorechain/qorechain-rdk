@@ -180,8 +180,10 @@ class PqcRegistrationFirstTest {
 
         c.broadcast(pause(c), params());
 
-        assertEquals(2, t.requests.size(), "a refused registration is not waited for");
-        TxRaw real = TxRaw.parseFrom(sentTx(t.requests.get(1)));
+        // The registration, the check that the registered key is this one, then the transaction.
+        assertEquals(3, t.requests.size(), "a refused registration is not waited for");
+        assertTrue(t.requests.get(1).url.contains("/qorechain/pqc/v1/account/"));
+        TxRaw real = TxRaw.parseFrom(sentTx(t.requests.get(2)));
         assertEquals("/qorechain.rdk.v1.MsgPauseRollup", TxBody.parseFrom(real.getBodyBytes()).getMessages(0).getTypeUrl());
         assertEquals(3, AuthInfo.parseFrom(real.getAuthInfoBytes()).getSignerInfos(0).getSequence());
         assertFalse(c.hybrid.includePqcPublicKey);
@@ -195,8 +197,8 @@ class PqcRegistrationFirstTest {
 
         c.broadcast(pause(c), params());
 
-        assertEquals(3, t.requests.size());
-        TxRaw real = TxRaw.parseFrom(sentTx(t.requests.get(2)));
+        assertEquals(4, t.requests.size());
+        TxRaw real = TxRaw.parseFrom(sentTx(t.requests.get(3)));
         assertEquals(4, AuthInfo.parseFrom(real.getAuthInfoBytes()).getSignerInfos(0).getSequence());
     }
 
@@ -226,7 +228,8 @@ class PqcRegistrationFirstTest {
         RdkTxClient c = client(t, true);
 
         IllegalStateException e = assertThrows(IllegalStateException.class, () -> c.broadcast(pause(c), params()));
-        assertTrue(e.getMessage().contains("code 231"));
+        assertTrue(e.getMessage().contains("pqc 231") && e.getMessage().contains("do not retry in a loop")
+                && e.getMessage().contains("A missing proof is refused in CheckTx with no fee charged; an invalid proof that reaches a block costs the fee."), e.getMessage());
         assertEquals(2, t.requests.size());
     }
 

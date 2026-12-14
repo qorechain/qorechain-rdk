@@ -7,6 +7,7 @@ to do about it.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Optional
 
@@ -145,7 +146,173 @@ RDK_ERRORS: dict[int, tuple[str, str, Optional[str]]] = {
         None,
     ),
     54: ("deposit_pool_not_empty", "the rollup still holds user deposits", None),
+    55: (
+        "post_not_tx_visible",
+        "rollup data must be posted where the rollup's watchers read it",
+        "send MsgPostRollupData as a top-level message of its own transaction, not inside "
+        "authz or a group proposal",
+    ),
+    56: ("batch_rewards_disabled", "batch rewards are not enabled at this height", None),
+    57: (
+        "invalid_batch_reward_commitment",
+        "invalid batch reward commitment",
+        "commit in an earlier block than the batch, at most 15 indexes ahead of the next "
+        "batch, to batch_reward_commitment(chain_id, batch, committer)",
+    ),
+    58: (
+        "batch_reward_not_claimable",
+        "the batch reward cannot be claimed",
+        "only the account that committed to the batch in an earlier block can claim, once, "
+        "and not when submission already bound the payee",
+    ),
+    70: ("deposits_unresolved", "deposits made before the switch are not resolved", None),
 }
+
+#: The ``pqc`` codespace codes a rollup operator meets when the kit registers
+#: its post-quantum keys: ``code -> (kind, message, hint or None)``.
+PQC_ERRORS: dict[int, tuple[str, str, Optional[str]]] = {
+    7: (
+        "pqc_key_already_registered",
+        "this account already has a post-quantum key",
+        "nothing to do when it is this key; otherwise sign with the registered key or rotate it",
+    ),
+    230: (
+        "pqc_weak_key",
+        "the post-quantum public key gives no post-quantum protection",
+        "generate a new key pair with the SDK; this key cannot be registered",
+    ),
+    231: (
+        "pqc_proof_of_possession",
+        "the key registration has no valid proof of possession",
+        "the registration must carry the key's own signature over its proof bytes for this "
+        "chain id and account; the kit adds it, so update the kit and send the registration "
+        "again (a missing proof is refused in CheckTx with no fee charged; an invalid proof that reaches a block costs the fee)",
+    ),
+    232: (
+        "pqc_key_reused",
+        "this post-quantum key was used by this account before",
+        "rotate to a key the account never held",
+    ),
+    233: ("pqc_last_algorithm", "no active post-quantum signature algorithm would remain", None),
+    234: (
+        "pqc_maintenance_needs_hybrid",
+        "key maintenance from an account with a key needs the hybrid signature",
+        "sign the rotation or migration hybrid with the account's current key",
+    ),
+    250: ("kem_registry_disabled", "the KEM key registry is not enabled on this chain yet", None),
+    251: ("invalid_kem_key", "invalid KEM public key", "publish an ML-KEM-1024 encapsulation key (1568 bytes)"),
+    252: ("kem_key_not_found", "the recipient has no KEM key published", None),
+    253: ("kem_key_unchanged", "this KEM key is already published for this account", None),
+    254: (
+        "kem_needs_signature_key",
+        "publishing a KEM key needs a registered post-quantum signature key",
+        "register the account's ML-DSA-87 key first",
+    ),
+}
+
+#: The SDK codes a fee simulation commonly refuses with.
+SDK_SIMULATE_ERRORS: dict[int, tuple[str, str, Optional[str]]] = {
+    4: ("unauthorized", "unauthorized", None),
+    5: ("insufficient_funds", "insufficient funds", None),
+    11: ("out_of_gas", "out of gas", None),
+    13: ("insufficient_fee", "insufficient fee", "pay at least 0.1 uqor per unit of gas"),
+    19: ("tx_in_mempool", "the transaction is already in the mempool", None),
+    32: ("wrong_sequence", "incorrect account sequence", None),
+}
+
+#: The chain's own text for each code this kit decodes, as it appears in a
+#: refusal at fee simulation (which carries the text but no code).
+CHAIN_ERROR_TEXT: dict[str, dict[int, str]] = {
+    "rdk": {
+        2: "rollup not found",
+        3: "rollup already exists",
+        4: "rollup not active",
+        5: "maximum rollups reached",
+        6: "insufficient stake amount",
+        7: "unauthorized \u2014 only creator can manage rollup",
+        8: "batch not found",
+        9: "batch already finalized",
+        10: "challenge window closed or not applicable",
+        11: "invalid proof",
+        12: "proof required for this settlement mode",
+        13: "DA blob exceeds maximum size",
+        14: "DA blob not found",
+        15: "Celestia DA backend is stubbed in v1.3.0",
+        16: "invalid settlement mode",
+        17: "invalid sequencer mode",
+        18: "invalid proof system",
+        19: "based settlement requires based sequencer",
+        20: "challenge bond is required",
+        21: "ZK verification key not configured for rollup",
+        22: "STARK proof verification is not yet supported",
+        23: "ZK proof verification failed",
+        24: "no open challenge for this batch",
+        25: "batch is not in challenged state",
+        26: "batch data not available: no DA blob matches the data hash",
+        27: "batch is not finalized: cross-layer withdrawals require a finalized batch",
+        28: "withdrawal already executed",
+        29: "withdrawal proof does not match the batch withdrawals root",
+        30: "invalid rollup id",
+        31: "the signed state anchor for this batch was refused",
+        32: "rollup escrow does not cover the withdrawal",
+        33: "malformed withdrawal message",
+        34: "rdk parameter updates are not enabled at this height",
+        35: "invalid rdk parameters",
+        36: "rollup has a batch that is not settled yet",
+        37: "rdk verification key registration is not enabled at this height",
+        38: "invalid ZK verification key",
+        39: "verification key can only be changed by governance after the first batch",
+        40: "rollup reached max_batches_per_block in this block",
+        41: "rollup data posting is not enabled at this height",
+        42: "rollup data exceeds the per-message limit",
+        43: "rollup data limit for this block reached",
+        44: "based sequencing is not enabled at this height",
+        45: "based sequencing is not available for this rollup",
+        46: "batch does not match the rollup inbox",
+        47: "this rollup mode is not enabled at this height",
+        48: "invalid rollup execution or privacy mode",
+        49: "submitter bond required",
+        50: "submitter bond is still locked",
+        51: "fraud proof does not show the batch invalid",
+        52: "this STARK verification key proves no rollup statement",
+        53: "post is not a valid envelope to the rollup's members",
+        54: "rollup still holds user deposits",
+        55: "rollup data must be posted where the rollup's watchers read it",
+        56: "batch rewards are not enabled at this height",
+        57: "invalid batch reward commitment",
+        58: "batch reward cannot be claimed",
+        70: "deposits made before the switch are not resolved",
+    },
+    "pqc": {
+        7: "PQC account already registered",
+        230: "PQC public key gives no post-quantum protection",
+        231: "PQC proof of possession does not verify",
+        232: "PQC key was used by this account before",
+        233: "no active PQC signature algorithm would remain",
+        234: "PQC key maintenance from a keyed account needs the hybrid signature",
+        250: "the KEM key registry is not enabled on this chain yet",
+        251: "invalid KEM public key",
+        252: "no KEM key published for this account",
+        253: "this KEM key is already published for this account",
+        254: "publishing a KEM key needs a registered post-quantum signature key",
+    },
+    "sdk": {
+        4: "unauthorized",
+        5: "insufficient funds",
+        11: "out of gas",
+        13: "insufficient fee",
+        19: "tx already in mempool",
+        32: "incorrect account sequence",
+    },
+}
+
+#: rdk 9 when the batch was rejected by another challenger first
+#: ("batch N is rejected: batch already finalized").
+_ALREADY_REJECTED = (
+    "batch_already_rejected",
+    "the batch was already rejected by another challenger",
+    "nothing to do: the fraud was caught; the challenge that won took the bond",
+)
 
 
 @dataclass
@@ -168,12 +335,15 @@ def decode_rdk_tx_error(
     """The SDK's ``decode_tx_error``, plus the ``rdk`` codespace: an ``rdk``
     code from :data:`RDK_ERRORS` is named here; anything else is decoded by
     the SDK (which falls back to the raw log for a module's own codes)."""
-    info = RDK_ERRORS.get(int(code)) if codespace == "rdk" else None
+    table = RDK_ERRORS if codespace == "rdk" else PQC_ERRORS if codespace == "pqc" else None
+    info = table.get(int(code)) if table is not None else None
+    if codespace == "rdk" and int(code) == 9 and re.search(r"\bis rejected\b", raw_log or ""):
+        info = _ALREADY_REJECTED
     if info is not None:
         kind, message, hint = info
         return DecodedRdkTxError(
             code=int(code),
-            codespace="rdk",
+            codespace=str(codespace),
             kind=kind,
             message=f"{message} ({hint})" if hint else message,
             hint=hint,
@@ -191,4 +361,86 @@ def decode_rdk_tx_error(
     )
 
 
-__all__ = ["RDK_ERRORS", "DecodedRdkTxError", "decode_rdk_tx_error"]
+@dataclass
+class DecodedSimulateError:
+    """A refusal at fee simulation, decoded from its text."""
+
+    #: The registered code, or 0 when the text names no code this kit knows.
+    code: int
+    #: ``"rdk"``, ``"pqc"`` or ``"sdk"``; ``""`` when unknown.
+    codespace: str
+    kind: str
+    #: The readable message, with the case detail when there is one.
+    message: str
+    hint: Optional[str]
+    #: What the chain said about this case, before the registered text.
+    detail: str
+    #: The text as received.
+    raw: str
+
+
+def decode_simulate_error(text: str) -> DecodedSimulateError:
+    """Decode a refusal at fee simulation.
+
+    A simulation carries the chain's error text but no code (``... message
+    index: 0: <detail>: <registered text> [file:line] ...``; without the
+    message index, the text after the last ``desc = ``), so the registered
+    text is matched back to its code: the longest known text the message ends
+    with (before the bracketed source location), else the longest known text
+    anywhere in it.
+    """
+    raw = str(text or "")
+    body = raw
+    marker = raw.rfind("message index: ")
+    if marker >= 0:
+        m = re.match(r"message index: \d+: ", raw[marker:])
+        if m:
+            body = raw[marker + m.end():]
+    else:
+        desc = raw.rfind("desc = ")
+        if desc >= 0:
+            body = raw[desc + len("desc = "):]
+    bracket = body.find(" [")
+    head = (body[:bracket] if bracket >= 0 else body).strip()
+    best = None  # (codespace, code, text, ends)
+    for codespace in ("rdk", "pqc", "sdk"):
+        for code, t in CHAIN_ERROR_TEXT[codespace].items():
+            ends = head.endswith(t)
+            if not ends and t not in head:
+                continue
+            if (
+                best is None
+                or (ends and not best[3])
+                or (ends == best[3] and len(t) > len(best[2]))
+            ):
+                best = (codespace, code, t, ends)
+    if best is None:
+        return DecodedSimulateError(0, "", "unknown", head or raw, None, "", raw)
+    codespace, code, t, ends = best
+    detail = head[: len(head) - len(t)].rstrip(": \t\n") if ends else ""
+    table = {"rdk": RDK_ERRORS, "pqc": PQC_ERRORS, "sdk": SDK_SIMULATE_ERRORS}[codespace]
+    info = table[code]
+    if codespace == "rdk" and code == 9 and re.search(r"\bis rejected\b", head):
+        info = _ALREADY_REJECTED
+    kind, message, hint = info
+    return DecodedSimulateError(
+        code=code,
+        codespace=codespace,
+        kind=kind,
+        message=f"{message}: {detail}" if detail else message,
+        hint=hint,
+        detail=detail,
+        raw=raw,
+    )
+
+
+__all__ = [
+    "RDK_ERRORS",
+    "PQC_ERRORS",
+    "SDK_SIMULATE_ERRORS",
+    "CHAIN_ERROR_TEXT",
+    "DecodedRdkTxError",
+    "decode_rdk_tx_error",
+    "DecodedSimulateError",
+    "decode_simulate_error",
+]

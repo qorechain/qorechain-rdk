@@ -11,7 +11,7 @@
  */
 
 /** RDK package version. */
-export const VERSION = "0.9.1";
+export const VERSION = "0.10.0";
 
 // Network and module constants (documented defaults; read live values from the chain).
 export * from "./constants";
@@ -40,6 +40,7 @@ export { RDK_TYPES, createRdkRegistry } from "./tx/registry";
 export * from "./tx/messages";
 export {
   RdkTxClient,
+  SimulateRefusedError,
   anchorSignBytesForBatch,
   type TxFee,
   type TxOptions,
@@ -48,6 +49,9 @@ export {
   type SignAndBroadcastCapable,
   type HybridTxCapable,
 } from "./tx/client";
+// Fees at the networks' minimum gas price, and safe resending after a timeout or halt.
+export * from "./tx/fees";
+export * from "./tx/resend";
 
 // Hybrid (post-quantum) sign-bytes helpers, re-exported from @qorechain/sdk for
 // operators who need to inspect or override what the `"auto"` lookup resolves.
@@ -72,6 +76,8 @@ export * from "./inbox";
 export * from "./privpost";
 export * from "./qledger";
 export * from "./rewards";
+// Post-quantum key checks run before a key is registered or sealed to.
+export * from "./pqckeys";
 
 // Lifecycle: rollup/batch state-machine awareness and challenge-window math.
 export * from "./lifecycle/state-machine";

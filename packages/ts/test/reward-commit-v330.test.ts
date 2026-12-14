@@ -38,8 +38,8 @@ describe("batch reward commitment (chain v3.3.0)", () => {
   });
   it("refuses an integer its field cannot hold", () => {
     expect(() => batchContentHash({ ...b, batchIndex: -1 })).toThrow(RangeError);
-    expect(() => batchContentHash({ ...b, txCount: 2n ** 64n } as any)).toThrow(RangeError);
-    expect(() => batchContentHash({ ...b, inboxEnd: 2n ** 64n - 1n } as any)).not.toThrow();
+    expect(() => batchContentHash({ ...b, txCount: 2n ** 64n } as unknown as typeof b)).toThrow(RangeError);
+    expect(() => batchContentHash({ ...b, inboxEnd: 2n ** 64n - 1n } as unknown as typeof b)).not.toThrow();
   });
 });
 

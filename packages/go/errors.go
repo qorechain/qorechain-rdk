@@ -1,6 +1,12 @@
 package rdk
 
-import sdktx "github.com/qorechain/qorechain-sdk/packages/go/qorechain/tx"
+import (
+	"regexp"
+	"sort"
+	"strings"
+
+	sdktx "github.com/qorechain/qorechain-sdk/packages/go/qorechain/tx"
+)
 
 // Readable decoding of a transaction the rdk module refused. The QoreChain
 // SDK's DecodeTxError names the sdk codespace's codes; this adds the rdk
@@ -70,6 +76,206 @@ var RdkErrors = map[uint32]RdkErrorInfo{
 	52: {Kind: "stark_statement_unsupported", Message: "this STARK verification key proves no rollup statement", Hint: "STARK settlement is paused; use a Groth16 (snark) key"},
 	53: {Kind: "invalid_envelope", Message: "the post is not a valid envelope to the rollup's members"},
 	54: {Kind: "deposit_pool_not_empty", Message: "the rollup still holds user deposits"},
+	55: {Kind: "post_not_tx_visible", Message: "rollup data must be posted where the rollup's watchers read it", Hint: "send MsgPostRollupData as a top-level message of its own transaction, not inside authz or a group proposal"},
+	56: {Kind: "batch_rewards_disabled", Message: "batch rewards are not enabled at this height"},
+	57: {Kind: "invalid_batch_reward_commitment", Message: "invalid batch reward commitment", Hint: "commit in an earlier block than the batch, at most 15 indexes ahead of the next batch, to BatchRewardCommitment(chainID, batch, committer)"},
+	58: {Kind: "batch_reward_not_claimable", Message: "the batch reward cannot be claimed", Hint: "only the account that committed to the batch in an earlier block can claim, once, and not when submission already bound the payee"},
+	70: {Kind: "deposits_unresolved", Message: "deposits made before the switch are not resolved"},
+}
+
+// PqcErrors is the pqc codespace codes a rollup operator meets when the kit
+// registers its post-quantum keys.
+var PqcErrors = map[uint32]RdkErrorInfo{
+	7:   {Kind: "pqc_key_already_registered", Message: "this account already has a post-quantum key", Hint: "nothing to do when it is this key; otherwise sign with the registered key or rotate it"},
+	230: {Kind: "pqc_weak_key", Message: "the post-quantum public key gives no post-quantum protection", Hint: "generate a new key pair with the SDK; this key cannot be registered"},
+	231: {Kind: "pqc_proof_of_possession", Message: "the key registration has no valid proof of possession", Hint: "the registration must carry the key's own signature over its proof bytes for this chain id and account; the kit adds it, so update the kit and send the registration again once (a missing proof is refused in CheckTx with no fee charged; an invalid proof that reaches a block costs the fee)"},
+	232: {Kind: "pqc_key_reused", Message: "this post-quantum key was used by this account before", Hint: "rotate to a key the account never held"},
+	233: {Kind: "pqc_last_algorithm", Message: "no active post-quantum signature algorithm would remain"},
+	234: {Kind: "pqc_maintenance_needs_hybrid", Message: "key maintenance from an account with a key needs the hybrid signature", Hint: "sign the rotation or migration hybrid with the account's current key"},
+	250: {Kind: "kem_registry_disabled", Message: "the KEM key registry is not enabled on this chain yet"},
+	251: {Kind: "invalid_kem_key", Message: "invalid KEM public key", Hint: "publish an ML-KEM-1024 encapsulation key (1568 bytes)"},
+	252: {Kind: "kem_key_not_found", Message: "the recipient has no KEM key published"},
+	253: {Kind: "kem_key_unchanged", Message: "this KEM key is already published for this account"},
+	254: {Kind: "kem_needs_signature_key", Message: "publishing a KEM key needs a registered post-quantum signature key", Hint: "register the account's ML-DSA-87 key first"},
+}
+
+// sdkSimulateErrors are the SDK codes a fee simulation commonly refuses with.
+var sdkSimulateErrors = map[uint32]RdkErrorInfo{
+	4:  {Kind: "unauthorized", Message: "unauthorized"},
+	5:  {Kind: "insufficient_funds", Message: "insufficient funds"},
+	11: {Kind: "out_of_gas", Message: "out of gas"},
+	13: {Kind: "insufficient_fee", Message: "insufficient fee", Hint: "pay at least 0.1 uqor per unit of gas"},
+	19: {Kind: "tx_in_mempool", Message: "the transaction is already in the mempool"},
+	32: {Kind: "wrong_sequence", Message: "incorrect account sequence"},
+}
+
+// alreadyRejected is rdk 9 when another challenger had the batch rejected
+// first ("batch N is rejected: batch already finalized").
+var alreadyRejected = RdkErrorInfo{Kind: "batch_already_rejected", Message: "the batch was already rejected by another challenger", Hint: "nothing to do: the fraud was caught; the challenge that won took the bond"}
+
+var isRejectedRe = regexp.MustCompile(`\bis rejected\b`)
+
+// ChainErrorText is the chain's own text for each code this kit decodes, as
+// it appears in a refusal at fee simulation (which carries the text but no
+// code), by codespace.
+var ChainErrorText = map[string]map[uint32]string{
+	"rdk": {
+		2: "rollup not found", 3: "rollup already exists", 4: "rollup not active", 5: "maximum rollups reached",
+		6: "insufficient stake amount", 7: "unauthorized \u2014 only creator can manage rollup", 8: "batch not found",
+		9: "batch already finalized", 10: "challenge window closed or not applicable", 11: "invalid proof",
+		12: "proof required for this settlement mode", 13: "DA blob exceeds maximum size", 14: "DA blob not found",
+		15: "Celestia DA backend is stubbed in v1.3.0", 16: "invalid settlement mode", 17: "invalid sequencer mode",
+		18: "invalid proof system", 19: "based settlement requires based sequencer", 20: "challenge bond is required",
+		21: "ZK verification key not configured for rollup", 22: "STARK proof verification is not yet supported",
+		23: "ZK proof verification failed", 24: "no open challenge for this batch", 25: "batch is not in challenged state",
+		26: "batch data not available: no DA blob matches the data hash",
+		27: "batch is not finalized: cross-layer withdrawals require a finalized batch",
+		28: "withdrawal already executed", 29: "withdrawal proof does not match the batch withdrawals root",
+		30: "invalid rollup id", 31: "the signed state anchor for this batch was refused",
+		32: "rollup escrow does not cover the withdrawal", 33: "malformed withdrawal message",
+		34: "rdk parameter updates are not enabled at this height", 35: "invalid rdk parameters",
+		36: "rollup has a batch that is not settled yet", 37: "rdk verification key registration is not enabled at this height",
+		38: "invalid ZK verification key", 39: "verification key can only be changed by governance after the first batch",
+		40: "rollup reached max_batches_per_block in this block", 41: "rollup data posting is not enabled at this height",
+		42: "rollup data exceeds the per-message limit", 43: "rollup data limit for this block reached",
+		44: "based sequencing is not enabled at this height", 45: "based sequencing is not available for this rollup",
+		46: "batch does not match the rollup inbox", 47: "this rollup mode is not enabled at this height",
+		48: "invalid rollup execution or privacy mode", 49: "submitter bond required", 50: "submitter bond is still locked",
+		51: "fraud proof does not show the batch invalid", 52: "this STARK verification key proves no rollup statement",
+		53: "post is not a valid envelope to the rollup's members", 54: "rollup still holds user deposits",
+		55: "rollup data must be posted where the rollup's watchers read it", 56: "batch rewards are not enabled at this height",
+		57: "invalid batch reward commitment", 58: "batch reward cannot be claimed",
+		70: "deposits made before the switch are not resolved",
+	},
+	"pqc": {
+		7: "PQC account already registered", 230: "PQC public key gives no post-quantum protection",
+		231: "PQC proof of possession does not verify", 232: "PQC key was used by this account before",
+		233: "no active PQC signature algorithm would remain", 234: "PQC key maintenance from a keyed account needs the hybrid signature",
+		250: "the KEM key registry is not enabled on this chain yet", 251: "invalid KEM public key",
+		252: "no KEM key published for this account", 253: "this KEM key is already published for this account",
+		254: "publishing a KEM key needs a registered post-quantum signature key",
+	},
+	"sdk": {
+		4: "unauthorized", 5: "insufficient funds", 11: "out of gas", 13: "insufficient fee",
+		19: "tx already in mempool", 32: "incorrect account sequence",
+	},
+}
+
+// DecodedSimulateError is a refusal at fee simulation, decoded from its text.
+type DecodedSimulateError struct {
+	// Code is the registered code, 0 when the text names no code this kit knows.
+	Code uint32
+	// Codespace is "rdk", "pqc" or "sdk"; "" when unknown.
+	Codespace string
+	Kind      string
+	// Message is the readable message, with the case detail when there is one.
+	Message string
+	Hint    string
+	// Detail is what the chain said about this case, before the registered text.
+	Detail string
+	Raw    string
+}
+
+func (e *DecodedSimulateError) Error() string {
+	msg := e.Message
+	if e.Hint != "" {
+		msg += " (" + e.Hint + ")"
+	}
+	if e.Code == 0 {
+		return "simulate failed: " + msg
+	}
+	return msg + " [" + e.Codespace + " " + itoa(e.Code) + "; refused at fee simulation, nothing was sent]"
+}
+
+func itoa(v uint32) string {
+	if v == 0 {
+		return "0"
+	}
+	var b [10]byte
+	i := len(b)
+	for v > 0 {
+		i--
+		b[i] = byte('0' + v%10)
+		v /= 10
+	}
+	return string(b[i:])
+}
+
+var messageIndexRe = regexp.MustCompile(`^message index: \d+: `)
+
+// DecodeSimulateError decodes a refusal at fee simulation. A simulation
+// carries the chain's error text but no code ("... message index: 0:
+// <detail>: <registered text> [file:line] ..."; without the message index,
+// the text after the last "desc = "), so the registered text is matched back
+// to its code: the longest known text the message ends with (before the
+// bracketed source location), else the longest known text anywhere in it.
+func DecodeSimulateError(text string) *DecodedSimulateError {
+	raw := text
+	body := raw
+	if marker := strings.LastIndex(raw, "message index: "); marker >= 0 {
+		if m := messageIndexRe.FindString(raw[marker:]); m != "" {
+			body = raw[marker+len(m):]
+		}
+	} else if d := strings.LastIndex(raw, "desc = "); d >= 0 {
+		body = raw[d+len("desc = "):]
+	}
+	if br := strings.Index(body, " ["); br >= 0 {
+		body = body[:br]
+	}
+	head := strings.TrimSpace(body)
+	var (
+		found    bool
+		bestCS   string
+		bestCode uint32
+		bestText string
+		bestEnds bool
+	)
+	for _, cs := range []string{"rdk", "pqc", "sdk"} {
+		codes := make([]uint32, 0, len(ChainErrorText[cs]))
+		for c := range ChainErrorText[cs] {
+			codes = append(codes, c)
+		}
+		sort.Slice(codes, func(i, j int) bool { return codes[i] < codes[j] })
+		for _, code := range codes {
+			t := ChainErrorText[cs][code]
+			ends := strings.HasSuffix(head, t)
+			if !ends && !strings.Contains(head, t) {
+				continue
+			}
+			better := !found || (ends && !bestEnds) || (ends == bestEnds && len(t) > len(bestText))
+			if better {
+				found, bestCS, bestCode, bestText, bestEnds = true, cs, code, t, ends
+			}
+		}
+	}
+	if !found {
+		msg := head
+		if msg == "" {
+			msg = raw
+		}
+		return &DecodedSimulateError{Kind: "unknown", Message: msg, Raw: raw}
+	}
+	detail := ""
+	if bestEnds {
+		detail = strings.TrimRight(head[:len(head)-len(bestText)], ": \t\n")
+	}
+	var info RdkErrorInfo
+	switch bestCS {
+	case "rdk":
+		info = RdkErrors[bestCode]
+		if bestCode == 9 && isRejectedRe.MatchString(head) {
+			info = alreadyRejected
+		}
+	case "pqc":
+		info = PqcErrors[bestCode]
+	default:
+		info = sdkSimulateErrors[bestCode]
+	}
+	msg := info.Message
+	if detail != "" {
+		msg += ": " + detail
+	}
+	return &DecodedSimulateError{Code: bestCode, Codespace: bestCS, Kind: info.Kind, Message: msg, Hint: info.Hint, Detail: detail, Raw: raw}
 }
 
 // DecodedRdkTxError is a refused transaction, named.
@@ -104,13 +310,21 @@ func DecodeRdkTxError(code uint32, codespace, rawLog string) *DecodedRdkTxError 
 	if code == 0 {
 		return nil
 	}
-	if codespace == "rdk" {
-		if info, ok := RdkErrors[code]; ok {
+	if codespace == "rdk" || codespace == "pqc" {
+		table := RdkErrors
+		if codespace == "pqc" {
+			table = PqcErrors
+		}
+		info, ok := table[code]
+		if codespace == "rdk" && code == 9 && isRejectedRe.MatchString(rawLog) {
+			info, ok = alreadyRejected, true
+		}
+		if ok {
 			msg := info.Message
 			if info.Hint != "" {
 				msg += " (" + info.Hint + ")"
 			}
-			return &DecodedRdkTxError{Code: code, Codespace: "rdk", Kind: info.Kind, Message: msg, Hint: info.Hint, RawLog: rawLog}
+			return &DecodedRdkTxError{Code: code, Codespace: codespace, Kind: info.Kind, Message: msg, Hint: info.Hint, RawLog: rawLog}
 		}
 	}
 	base := sdktx.DecodeTxError(code, codespace, rawLog)

@@ -7,12 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## 0.9.2 (proposed, not released)
+## 0.10.0
 
-Upgrade if you verify settlement receipts, run a watchtower, or run a
-watcher, challenger or batch submitter for a qledger-v1 rollup. No chain
-change; works against QoreChain v3.2.8 and later. Package versions are not
-bumped yet.
+Support for QoreChain v3.3.0 in all five languages (TypeScript, Python, Go,
+Rust, Java), plus the receipt, watchtower and qledger fixes below. Upgrade
+before your network applies v3.3.0 if you run a based rollup, register
+post-quantum keys, or broadcast with a gas price you set yourself. Everything
+works against v3.2.8 and later; the batch reward messages need v3.3.0.
+
+### Added
+
+- **Batch rewards for based rollups.** `MsgCommitBatchReward`,
+  `MsgClaimBatchReward` (and its response) and the new `MsgSubmitBatch` field
+  `reward_to`, with the commitment helpers (`batchContentHash`,
+  `batchRewardCommitment`), the share helpers (`postedDataFee`,
+  `batchRewardShare`, `batchRewardBps`, `expectedBatchReward`) and client
+  methods to commit and claim. The views read the reward params, the rollup's
+  reward pool and each batch's claim, payout and payee. All five languages
+  check against one shared set of vectors that matches the chain's own. See
+  the new "Batch rewards (based rollups)" guide.
+- **Readable refusals from fee simulation.** `decodeSimulateError(text)` names
+  the code behind a refused simulation (rdk, pqc and the common sdk codes),
+  with a stable kind, a hint and the chain's detail for the case. The
+  TypeScript, Python, Go and Java clients raise it from `simulate` (the Rust
+  client's `simulate` stays offline). The rdk table adds codes 55 to 58 and 70; a new pqc
+  table covers 7, 230 to 234 and 250 to 254. A rejected batch that another
+  challenger already caught reads as `batch_already_rejected`.
+- **Safe resend after a halt.** A broadcast whose outcome is unknown (timeout,
+  lost connection, a 5xx or 408 answer) now raises `BroadcastUncertainError`
+  with the transaction hash and the sequence it was signed with. Call
+  `checkBeforeResend` first: it looks the transaction up by hash and checks
+  whether that sequence was used, and answers `included`, `sequence_used`,
+  `safe_to_resend` or `unknown`.
+- **Rollup creation burn events in both forms.** `parseRollupCreationBurns`
+  reads the creation burn with or without `rollup_id` on the event.
+- **All-zero post-quantum keys are refused locally.** Before registering an
+  ML-DSA key, publishing an ML-KEM key or sealing a private post to one, the
+  kit refuses a key whose public vector is all zeros, so no fee is spent on it.
+
+### Changed
+
+- **Default fees at the chain's minimum gas price.** Without an explicit fee
+  the clients now pay 0.1 uqor per unit of gas, rounded up (20000 uqor for the
+  default 200000 gas), in every language. TypeScript refuses a gas price below
+  0.1 uqor; Python, Go, Rust and Java compute the fee from the gas limit when
+  no amount is given.
+- **Key registration answers are checked.** "Already registered" (pqc 7) is
+  accepted only when the key on chain is the client's own key; otherwise the
+  error names `MsgRotatePQCKey`. A registration refused for its proof of
+  possession (pqc 231) or a refused key (pqc 230) is explained and not retried.
+  For pqc 231: a missing proof is refused in CheckTx with no fee charged; an
+  invalid proof that reaches a block costs the fee.
+  TypeScript: the registration path now also catches a refusal the SDK raises
+  as an error, which it used to pass over.
+- **Settlement receipts for a batch without a state anchor** say so plainly: a
+  batch submitted without the rollup creator's anchor signature can never
+  yield a receipt.
+- Package versions are 0.10.0 in every language and the templates.
 
 ### Fixed
 

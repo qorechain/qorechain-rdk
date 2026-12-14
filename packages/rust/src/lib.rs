@@ -40,11 +40,13 @@ pub mod health;
 pub mod inbox;
 pub mod manifest;
 pub mod monitor;
+pub mod pqckeys;
 pub mod preflight;
 pub mod presets;
 pub mod privpost;
 pub mod qledger;
 pub mod receipts;
+pub mod rewards;
 pub mod rules;
 pub mod transition;
 pub mod tx;
@@ -68,16 +70,29 @@ pub use da::{
     assert_da_backend_available, build_da_blob, is_da_backend_available, DaBlob, DaError,
     DA_CELESTIA_UNAVAILABLE_MESSAGE,
 };
-pub use errors::{decode_rdk_tx_error, rdk_error_info, DecodedRdkTxError, RdkErrorInfo};
+pub use errors::{
+    decode_rdk_tx_error, decode_simulate_error, pqc_error_info, rdk_error_info, DecodedRdkTxError,
+    DecodedSimulateError, RdkErrorInfo,
+};
+pub use events::{parse_rollup_creation_burns, RollupCreationBurn};
 pub use inbox::{inbox_accumulate, inbox_range_hash, posted_data_hash, EMPTY_INBOX_ACC};
 pub use monitor::{events_from_tx_hash, watch_rollup, Watcher};
+pub use pqckeys::{is_weak_ml_dsa_public_key, is_weak_ml_kem_public_key};
 pub use presets::{preset, preset_defaults};
 pub use receipts::{
-    anchor_sign_bytes, build_settlement_receipt, receipt_schema_error, verify_settlement_receipt,
-    ReceiptChecks, ReceiptError, ReceiptVerification, ReceiptVerificationMode, SettlementReceipt,
-    RECEIPT_ALGORITHM, RECEIPT_VERSION, SUPPORTED_RECEIPT_VERSIONS,
+    anchor_sign_bytes, build_settlement_receipt, no_anchor_message, receipt_schema_error,
+    verify_settlement_receipt, ReceiptChecks, ReceiptError, ReceiptVerification,
+    ReceiptVerificationMode, SettlementReceipt, RECEIPT_ALGORITHM, RECEIPT_VERSION,
+    SUPPORTED_RECEIPT_VERSIONS,
 };
-pub use tx::{HybridSigningOptions, MockTxClient, RdkTxClient, SignBytesMode, TxOptions};
+pub use rewards::{
+    batch_content_hash, batch_reward_bps, batch_reward_commitment, batch_reward_share,
+    expected_batch_reward, posted_data_fee,
+};
+pub use tx::{
+    BroadcastUncertainError, HybridSigningOptions, MockTxClient, RdkTxClient, ResendCheck,
+    ResendStatus, SignBytesMode, TxOptions,
+};
 pub use utils::qorehash::qorehash;
 pub use zk::{
     is_canonical_scalar, is_data_hash_chain_bound, to_canonical_scalar, withdrawals_root_matches,

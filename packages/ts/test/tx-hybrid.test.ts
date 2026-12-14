@@ -243,7 +243,7 @@ describe("RdkTxClient hybrid signing", () => {
     });
   });
 
-  it("throws a clear error when a hybrid fee cannot be priced", async () => {
+  it("prices a hybrid fee at the networks' minimum gas price when none is set", async () => {
     const { client } = fakeTransport();
     const signer = await directSigner();
     const [account] = await signer.getAccounts();
@@ -253,10 +253,13 @@ describe("RdkTxClient hybrid signing", () => {
       signBytesVersion: "v2",
     });
 
-    await expect(
-      rdk.createRollup({ rollupId: "roll-r", profile: "defi", vmType: "evm", stakeAmount: "100" }),
-    ).rejects.toThrow(/explicit fee|gasPrice/);
-    expect(hybridSpy.calls).toHaveLength(0);
+    await rdk.createRollup({ rollupId: "roll-r", profile: "defi", vmType: "evm", stakeAmount: "100" }, { fee: 200000 });
+    expect(hybridSpy.calls[0].fee).toEqual({ amount: [{ denom: "uqor", amount: "20000" }], gas: "200000" });
+  });
+
+  it("refuses a gas price below the networks' minimum", async () => {
+    const { client } = fakeTransport();
+    expect(() => RdkTxClient.fromClient(client, "qor1x", { gasPrice: "0.05uqor" })).toThrow(/below the networks' minimum/);
   });
 
   it("rejects an amino-only signer for hybrid signing", async () => {

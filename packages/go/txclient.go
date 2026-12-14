@@ -2,6 +2,9 @@ package rdk
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -108,6 +111,7 @@ func (c *RdkTxClient) Broadcast(ctx context.Context, messages []Msg, p TxParams)
 	if err := preflightMessages(messages); err != nil {
 		return nil, err
 	}
+	p = withDefaultFee(p)
 	if c.Backend != nil {
 		return c.Backend.SignAndBroadcast(ctx, c.Account.Address, messages, p)
 	}
@@ -128,7 +132,76 @@ func (c *RdkTxClient) Broadcast(ctx context.Context, messages []Msg, p TxParams)
 	if err != nil {
 		return nil, err
 	}
-	return c.Rest.BroadcastTxBytes(ctx, built.TxRaw)
+	return c.broadcastBytes(ctx, built.TxRaw, p.Sequence)
+}
+
+// withDefaultFee fills a fee left empty with the networks' minimum for the
+// gas limit (DefaultGasLimit when that is 0 too): 0.1 uqor per gas, rounded up.
+func withDefaultFee(p TxParams) TxParams {
+	if len(p.Fee.Amount) == 0 {
+		p.Fee = DefaultFee(p.Fee.GasLimit)
+	} else if p.Fee.GasLimit == 0 {
+		p.Fee.GasLimit = DefaultGasLimit
+	}
+	return p
+}
+
+// broadcastBytes broadcasts signed TxRaw bytes. A transport failure (timeout,
+// refused connection) or a gateway error (5xx, 408) leaves the outcome
+// unknown: the transaction may still be included. That returns a
+// *BroadcastUncertainError carrying the hash and signed sequence, never a
+// plain error a caller might retry blindly.
+func (c *RdkTxClient) broadcastBytes(ctx context.Context, txRaw []byte, sequence uint64) (map[string]any, error) {
+	res, err := c.Rest.BroadcastTxBytes(ctx, txRaw)
+	if err == nil {
+		return res, nil
+	}
+	var hs *HTTPStatusError
+	if errors.As(err, &hs) && hs.Status < 500 && hs.Status != 408 {
+		return nil, err
+	}
+	sum := sha256.Sum256(txRaw)
+	return nil, &BroadcastUncertainError{
+		Address:        c.Account.Address,
+		TxHash:         strings.ToUpper(hex.EncodeToString(sum[:])),
+		SignedSequence: sequence,
+		HasSequence:    true,
+		Cause:          err,
+	}
+}
+
+// CheckBeforeResend asks, before a transaction of unknown outcome (a
+// *BroadcastUncertainError) is sent again, whether it landed: by its hash
+// first, then by whether the account's sequence moved past the one it was
+// signed at. Resend only on ResendSafe.
+func (c *RdkTxClient) CheckBeforeResend(ctx context.Context, e *BroadcastUncertainError) (ResendCheck, error) {
+	if c.Rest == nil {
+		return ResendCheck{}, &RollupConfigError{Errors: []string{"no REST client configured"}}
+	}
+	lookup := ResendLookup{
+		FindTx: func(ctx context.Context, hash string) (bool, uint32, int64, error) {
+			res, err := c.Rest.GetTx(ctx, hash)
+			if err != nil {
+				if isNotFound(err) || strings.Contains(err.Error(), " failed: 400") {
+					return false, 0, 0, nil
+				}
+				return false, 0, 0, err
+			}
+			r := asRecord(pick(res, "tx_response", "txResponse"))
+			if len(r) == 0 {
+				r = res
+			}
+			return true, uint32(asU64(pick(r, "code"), 0)), int64(asU64(pick(r, "height"), 0)), nil
+		},
+		CurrentSequence: func(ctx context.Context, address string) (uint64, error) {
+			acct, err := c.Rest.GetAccount(ctx, address)
+			if err != nil {
+				return 0, err
+			}
+			return acct.Sequence, nil
+		},
+	}
+	return CheckBeforeResend(ctx, lookup, e.Address, e.TxHash, e.SignedSequence, e.HasSequence)
 }
 
 // Simulate estimates gas for a set of messages without broadcasting — the basis
@@ -136,6 +209,7 @@ func (c *RdkTxClient) Broadcast(ctx context.Context, messages []Msg, p TxParams)
 // used; otherwise the assembled tx is simulated via the chain's simulate
 // endpoint, which requires a non-nil REST client.
 func (c *RdkTxClient) Simulate(ctx context.Context, messages []Msg, p TxParams) (uint64, error) {
+	p = withDefaultFee(p)
 	if c.Backend != nil {
 		sim, ok := c.Backend.(SimulateBackend)
 		if !ok {

@@ -72,6 +72,14 @@ class SubmitBatchInput:
     #: commitment (:func:`~qorrdk.inbox.inbox_range_hash`, or
     #: ``RestClient.get_inbox(rollup_id, inbox_end)``).
     inbox_end: Optional[Numeric] = None
+    #: The rollup creator's ML-DSA-87 anchor signature (field 10) and the
+    #: validator set hash (field 11); empty when the batch is not anchored.
+    anchor_signature: Optional[BytesLike] = None
+    validator_set_hash: Optional[BytesLike] = None
+    #: Chain v3.3.0+, based rollups: who the batch's reward is paid to. The
+    #: account must have committed to this exact batch in an earlier block
+    #: (:func:`commit_batch_reward_msg`); empty pays the sequencer's commitment.
+    reward_to: str = ""
 
 
 @dataclass
@@ -145,7 +153,45 @@ def submit_batch_msg(inp: SubmitBatchInput) -> EncodedMsg:
         proof=to_bytes(inp.proof) if inp.proof else _EMPTY,
         withdrawals_root=to_bytes(inp.withdrawals_root) if inp.withdrawals_root else _EMPTY,
         inbox_end=0 if inp.inbox_end is None else _big(inp.inbox_end),
+        anchor_signature=to_bytes(inp.anchor_signature) if inp.anchor_signature else _EMPTY,
+        validator_set_hash=to_bytes(inp.validator_set_hash) if inp.validator_set_hash else _EMPTY,
+        reward_to=inp.reward_to or "",
     )
+    return EncodedMsg(msg.type_url, msg.encode())
+
+
+def commit_batch_reward_msg(*, committer: str, chain_id: str, batch: SubmitBatchInput) -> EncodedMsg:
+    """Chain v3.3.0+: commit ``committer`` to a based batch before submitting
+    it, so its reward is paid to ``committer``. Send it in an earlier block
+    than the batch, then submit with ``reward_to=committer``."""
+    from ..rewards import BatchContent, batch_reward_commitment
+
+    content = BatchContent(
+        rollup_id=batch.rollup_id,
+        batch_index=_big(batch.batch_index),
+        state_root=batch.state_root,
+        prev_state_root=batch.prev_state_root,
+        tx_count=_big(batch.tx_count),
+        data_hash=batch.data_hash,
+        proof=batch.proof,
+        withdrawals_root=batch.withdrawals_root,
+        anchor_signature=batch.anchor_signature,
+        validator_set_hash=batch.validator_set_hash,
+        inbox_end=0 if batch.inbox_end is None else _big(batch.inbox_end),
+    )
+    msg = codecs.MsgCommitBatchReward(
+        committer=committer,
+        rollup_id=batch.rollup_id,
+        batch_index=_big(batch.batch_index),
+        commitment=batch_reward_commitment(chain_id, content, committer),
+    )
+    return EncodedMsg(msg.type_url, msg.encode())
+
+
+def claim_batch_reward_msg(*, claimer: str, rollup_id: str, batch_index: Numeric) -> EncodedMsg:
+    """Chain v3.3.0+: claim a finalized based batch's reward for the account
+    that committed to it, when the submission did not name it."""
+    msg = codecs.MsgClaimBatchReward(claimer=claimer, rollup_id=rollup_id, batch_index=_big(batch_index))
     return EncodedMsg(msg.type_url, msg.encode())
 
 
@@ -296,9 +342,12 @@ def register_kem_key_msg(
 ) -> EncodedMsg:
     """Publish an ML-KEM-1024 encapsulation key (1568 bytes) in the chain's
     KEM registry (``x/pqc``)."""
-    msg = codecs.MsgRegisterKEMKey(
-        sender=sender, algorithm_id=int(algorithm_id), public_key=to_bytes(public_key)
-    )
+    from ..pqckeys import assert_pqc_key_structure
+
+    key = to_bytes(public_key)
+    # The chain refuses a key without post-quantum structure (pqc 230).
+    assert_pqc_key_structure(key, "ml-kem", "encapsulation key")
+    msg = codecs.MsgRegisterKEMKey(sender=sender, algorithm_id=int(algorithm_id), public_key=key)
     return EncodedMsg(msg.type_url, msg.encode())
 
 
@@ -332,4 +381,6 @@ __all__ = [
     "set_rollup_members_msg",
     "ML_KEM_1024_ALGORITHM_ID",
     "register_kem_key_msg",
+    "commit_batch_reward_msg",
+    "claim_batch_reward_msg",
 ]

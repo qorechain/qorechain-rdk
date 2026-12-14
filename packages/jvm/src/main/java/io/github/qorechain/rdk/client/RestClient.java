@@ -51,7 +51,7 @@ public final class RestClient {
         Transport.Response res =
                 transport.exchange(new Transport.Request("GET", base + path, headers, null));
         if (res.statusCode < 200 || res.statusCode >= 300) {
-            throw new RuntimeException("REST GET " + path + " failed: " + res.statusCode);
+            throw new RestStatusException("REST GET " + path + " failed: " + res.statusCode, res.statusCode, res.body);
         }
         return Json.parseObject(res.body);
     }
@@ -397,6 +397,46 @@ public final class RestClient {
         return get("/cosmos/tx/v1beta1/txs/" + pathEscape(hash));
     }
 
+    /**
+     * The account's number ({@code /cosmos/auth/v1beta1/accounts/{addr}}), what a transaction is
+     * signed with, or {@code null} when the node does not report one.
+     */
+    public Long getAccountNumber(String address) {
+        Map<String, Object> body = get("/cosmos/auth/v1beta1/accounts/" + pathEscape(address));
+        Map<String, Object> acct = Views.asRecord(Views.pick(body, "account"));
+        Object[] candidates = {
+            Views.pick(acct, "account_number"),
+            Views.pick(Views.asRecord(Views.pick(acct, "base_account")), "account_number"),
+            Views.pick(Views.asRecord(Views.pick(Views.asRecord(Views.pick(acct, "base_vesting_account")), "base_account")), "account_number"),
+        };
+        for (Object c : candidates) {
+            if (c != null && !"".equals(c)) {
+                return Long.parseUnsignedLong(String.valueOf(c));
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The account's current sequence ({@code /cosmos/auth/v1beta1/accounts/{addr}}), or {@code null}
+     * when the node does not report one.
+     */
+    public Long getAccountSequence(String address) {
+        Map<String, Object> body = get("/cosmos/auth/v1beta1/accounts/" + pathEscape(address));
+        Map<String, Object> acct = Views.asRecord(Views.pick(body, "account"));
+        Object[] candidates = {
+            Views.pick(acct, "sequence"),
+            Views.pick(Views.asRecord(Views.pick(acct, "base_account")), "sequence"),
+            Views.pick(Views.asRecord(Views.pick(Views.asRecord(Views.pick(acct, "base_vesting_account")), "base_account")), "sequence"),
+        };
+        for (Object c : candidates) {
+            if (c != null && !"".equals(c)) {
+                return Long.parseUnsignedLong(String.valueOf(c));
+            }
+        }
+        return null;
+    }
+
     /** The node's latest block height ({@code /cosmos/base/node/v1beta1/status}). */
     public long getLatestHeight() {
         Map<String, Object> body = get("/cosmos/base/node/v1beta1/status");
@@ -472,7 +512,7 @@ public final class RestClient {
                 transport.exchange(
                         new Transport.Request("POST", base + path, headers, Json.stringify(payload)));
         if (res.statusCode < 200 || res.statusCode >= 300) {
-            throw new RuntimeException("POST " + path + " failed: " + res.statusCode);
+            throw new RestStatusException("POST " + path + " failed: " + res.statusCode, res.statusCode, res.body);
         }
         return Json.parseObject(res.body);
     }
@@ -496,6 +536,21 @@ public final class RestClient {
             return Long.parseLong(gasUsed);
         } catch (NumberFormatException e) {
             throw new RuntimeException("simulate: invalid gas_used \"" + gasUsed + "\"", e);
+        }
+    }
+
+    /** A REST answer with a non-2xx status. */
+    public static final class RestStatusException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        /** The HTTP status code. */
+        public final int statusCode;
+        /** The response body (the chain's error text for a refused simulation). */
+        public final String body;
+
+        public RestStatusException(String message, int statusCode, String body) {
+            super(message);
+            this.statusCode = statusCode;
+            this.body = body;
         }
     }
 }

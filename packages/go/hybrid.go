@@ -2,6 +2,7 @@ package rdk
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -103,6 +104,7 @@ func (c *RdkTxClient) IsHybrid() bool {
 // the sign-bytes form resolved as configured; otherwise it is the classical
 // SIGN_MODE_DIRECT transaction Sign has always produced.
 func (c *RdkTxClient) BuildTx(ctx context.Context, messages []Msg, p TxParams) (BuiltTx, error) {
+	p = withDefaultFee(p)
 	if c.Hybrid == nil {
 		return BuiltTx{TxRaw: SignTx(c.Account, messages, p.Memo, p.Fee, p.Sequence, c.ChainID, p.AccountNumber)}, nil
 	}
@@ -203,7 +205,7 @@ func (c *RdkTxClient) signAndBroadcastHybrid(ctx context.Context, messages []Msg
 	if err != nil {
 		return nil, err
 	}
-	res, err := c.Rest.BroadcastTxBytes(ctx, built.TxRaw)
+	res, err := c.broadcastBytes(ctx, built.TxRaw, p.Sequence)
 	if err != nil || !c.requestedSignBytes().IsAuto() || !isHybridRejection(res) {
 		return res, err
 	}
@@ -215,7 +217,7 @@ func (c *RdkTxClient) signAndBroadcastHybrid(ctx context.Context, messages []Msg
 	if err != nil {
 		return nil, err
 	}
-	return c.Rest.BroadcastTxBytes(ctx, rebuilt.TxRaw)
+	return c.broadcastBytes(ctx, rebuilt.TxRaw, p.Sequence)
 }
 
 // --- first-use key registration (chain v3.2.3+) ---
@@ -227,6 +229,11 @@ const (
 	pqcKeyTypeHybrid = "hybrid"
 	// pqcAlreadyRegisteredCode is the pqc codespace's "key already registered".
 	pqcAlreadyRegisteredCode = 7
+	// pqcWeakKeyCode is the pqc codespace's weak-key refusal (chain v3.3.0).
+	pqcWeakKeyCode = 230
+	// pqcPopInvalidCode is the pqc codespace's "proof of possession does not
+	// verify" (chain v3.3.0).
+	pqcPopInvalidCode = 231
 	// pqcRegistrationGas and pqcRegistrationFeeUqor are the registration
 	// transaction's fixed fee.
 	pqcRegistrationGas     = 600000
@@ -266,6 +273,10 @@ func PqcRegistrationMsg(chainID, sender string, keypair PqcKeypair) (MsgRegister
 	if err := sdkmessages.ValidateRegisteredPQCKey(pqcKeyTypeHybrid, keypair.PublicKey); err != nil {
 		return MsgRegisterPQCKeyV2{}, fmt.Errorf("cannot register the post-quantum key: %w", err)
 	}
+	// The chain refuses a key without post-quantum structure (pqc 230).
+	if IsWeakMLDSAPublicKey(keypair.PublicKey) {
+		return MsgRegisterPQCKeyV2{}, fmt.Errorf("cannot register the post-quantum key: %w", ErrWeakPQCKey)
+	}
 	pop, err := sdkmessages.SignProofOfPossession(chainID, sender, keypair)
 	if err != nil {
 		return MsgRegisterPQCKeyV2{}, fmt.Errorf("cannot sign the proof of possession: %w", err)
@@ -303,20 +314,51 @@ func (c *RdkTxClient) registerPqcKey(ctx context.Context, p TxParams) (bool, err
 	code, codespace, rawLog, hash := txResponseResult(res)
 	if code != 0 {
 		// Refused at admission: nothing was committed, the sequence is unused.
-		if isPqcAlreadyRegistered(code, codespace) {
-			return false, nil
-		}
-		return false, fmt.Errorf("registering this account's post-quantum key failed (code %d): %s", code, rawLog)
+		return false, c.registrationRefusal(ctx, code, codespace, rawLog)
 	}
 	committed, err := c.waitForTx(ctx, hash)
 	if err != nil {
 		return false, fmt.Errorf("registering this account's post-quantum key: %w", err)
 	}
 	code, codespace, rawLog, _ = txResponseResult(committed)
-	if code != 0 && !isPqcAlreadyRegistered(code, codespace) {
-		return false, fmt.Errorf("registering this account's post-quantum key failed (code %d): %s", code, rawLog)
+	if code != 0 {
+		if err := c.registrationRefusal(ctx, code, codespace, rawLog); err != nil {
+			return false, err
+		}
 	}
 	return true, nil
+}
+
+// registrationRefusal turns a refused registration into an error, or nil for
+// "already registered" when the key on chain is this client's key.
+func (c *RdkTxClient) registrationRefusal(ctx context.Context, code uint64, codespace, rawLog string) error {
+	pqc := codespace == "pqc" || codespace == ""
+	switch {
+	case isPqcAlreadyRegistered(code, codespace):
+		return c.assertRegisteredKeyIsMine(ctx)
+	case pqc && code == pqcPopInvalidCode:
+		return fmt.Errorf("the chain refused the post-quantum key registration: its proof of possession is missing or does not verify (pqc 231). A missing proof is refused in CheckTx with no fee charged; an invalid proof that reaches a block costs the fee. The registration must carry the key's own signature over its proof bytes for this chain id and account; update the kit and try once more, do not retry in a loop")
+	case pqc && code == pqcWeakKeyCode:
+		return fmt.Errorf("the chain refused the post-quantum key as having no post-quantum structure (pqc 230); generate a new key pair")
+	}
+	return fmt.Errorf("registering this account's post-quantum key failed (code %d): %s", code, rawLog)
+}
+
+// assertRegisteredKeyIsMine checks, after "already registered", that the key
+// on chain is this client's key.
+func (c *RdkTxClient) assertRegisteredKeyIsMine(ctx context.Context) error {
+	acct, err := c.Rest.GetPqcAccount(ctx, c.Account.Address)
+	if err != nil {
+		if isNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("could not read the registered post-quantum key: %w", err)
+	}
+	mine := strings.ToLower(hex.EncodeToString(c.Hybrid.PqcKeypair.PublicKey))
+	if acct.PublicKey != "" && strings.ToLower(acct.PublicKey) != mine {
+		return fmt.Errorf("account %s already has a different post-quantum key on chain, so every hybrid transaction signed with this key would be refused. Sign with the registered key, or replace it with MsgRotatePQCKey (signed hybrid with the registered key)", c.Account.Address)
+	}
+	return nil
 }
 
 // isPqcAlreadyRegistered reports whether a result is the pqc module's "key

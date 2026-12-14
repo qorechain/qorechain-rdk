@@ -15,3 +15,14 @@ randomness: byte `i` of the stream is byte `i mod 32` of
 `SHA-256("qorechain-rdk-test-rand" || be64(i / 32))`), the proto bytes of the
 new and extended `rdk` messages, and BLS12-381 scalar canonical-input cases.
 The ML-KEM keys are derived from public test seeds; never use them for real data.
+
+`v330client.json` holds the client vectors for chain v3.3.0 support: batch
+reward commitments and the reward message bytes (the `core_vector` case is the
+chain's own commitment vector), reward shares, the local post-quantum key check (an all-zero public vector is
+refused),
+default fees at the 0.1 uqor per gas minimum, refusal texts from fee
+simulation with the code each decodes to, and rollup creation burn events with
+and without `rollup_id`. The keys are derived from public test seeds or zeroed
+by hand; never use them for real data. Copies
+live beside each language's tests (`go/testdata`, `py/tests`, `rust/tests`,
+`jvm/src/test/resources`).

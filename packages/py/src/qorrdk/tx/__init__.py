@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from . import codecs
-from .client import BroadcastResult, RdkTxClient, SignAndBroadcastBackend, TxOptions
+from .client import BroadcastResult, RdkTxClient, SignAndBroadcastBackend, SimulateRefusedError, TxOptions
+from .fees import DEFAULT_GAS_LIMIT, MIN_GAS_PRICE, minimum_fee_amount
+from .resend import BroadcastUncertainError, ResendCheck, check_before_resend
 from .mock import MockCall, MockTxClient
 from .messages import (
     ChallengeBatchInput,
@@ -33,10 +35,21 @@ from .messages import (
     set_rollup_members_msg,
     ML_KEM_1024_ALGORITHM_ID,
     register_kem_key_msg,
+    commit_batch_reward_msg,
+    claim_batch_reward_msg,
 )
 
 __all__ = [
     "codecs",
+    "SimulateRefusedError",
+    "DEFAULT_GAS_LIMIT",
+    "MIN_GAS_PRICE",
+    "minimum_fee_amount",
+    "BroadcastUncertainError",
+    "ResendCheck",
+    "check_before_resend",
+    "commit_batch_reward_msg",
+    "claim_batch_reward_msg",
     "EncodedMsg",
     "CreateRollupInput",
     "SubmitBatchInput",

@@ -511,7 +511,18 @@ func TestV328ClientChecks(t *testing.T) {
 	if _, err := tx.RegisterKEMKey([]byte{1, 2, 3}); err == nil {
 		t.Error("a short KEM key was accepted")
 	}
-	if m, err := tx.RegisterKEMKey(make([]byte, EncapsulationKeySize)); err != nil || m.AlgorithmID != MlKem1024AlgorithmID || m.Sender != acc.Address {
+	if _, err := tx.RegisterKEMKey(make([]byte, EncapsulationKeySize)); err == nil {
+		t.Error("an all-zero KEM key (no post-quantum structure) was accepted")
+	}
+	seed := make([]byte, 64)
+	for i := range seed {
+		seed[i] = byte(i)
+	}
+	kp, err := KemKeypairFromSeed(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, err := tx.RegisterKEMKey(kp.PublicKey); err != nil || m.AlgorithmID != MlKem1024AlgorithmID || m.Sender != acc.Address {
 		t.Errorf("register KEM key: %v %+v", err, m)
 	}
 

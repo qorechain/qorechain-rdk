@@ -78,11 +78,23 @@ pub struct MsgSubmitBatch {
     /// Binary Merkle root of the batch's L2->L1 messages.
     #[prost(bytes = "vec", tag = "9")]
     pub withdrawals_root: Vec<u8>,
+    /// The rollup creator's ML-DSA-87 anchor signature (empty when the batch
+    /// is not anchored).
+    #[prost(bytes = "vec", tag = "10")]
+    pub anchor_signature: Vec<u8>,
+    /// The validator set hash the anchor signs over.
+    #[prost(bytes = "vec", tag = "11")]
+    pub validator_set_hash: Vec<u8>,
     /// Chain v3.2.8+: for a based rollup, the inbox sequence of the last post
     /// this batch consumes; `data_hash` must then be the inbox range
     /// commitment. Zero for every other rollup.
     #[prost(uint64, tag = "12")]
     pub inbox_end: u64,
+    /// Chain v3.3.0+, based rollups: who the batch's reward is paid to. The
+    /// account must have committed to this exact batch in an earlier block
+    /// (`MsgCommitBatchReward`).
+    #[prost(string, tag = "13")]
+    pub reward_to: String,
 }
 
 /// `MsgChallengeBatch` -- challenge an optimistic batch.
@@ -388,6 +400,47 @@ pub struct MsgRegisterKemKey {
     pub public_key: Vec<u8>,
 }
 
+/// `MsgCommitBatchReward` -- commit to a based batch before it is submitted
+/// (chain v3.3.0+), so its reward can be paid to `committer`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct MsgCommitBatchReward {
+    /// Committer (signer) address.
+    #[prost(string, tag = "1")]
+    pub committer: String,
+    /// Target rollup id.
+    #[prost(string, tag = "2")]
+    pub rollup_id: String,
+    /// Batch index.
+    #[prost(uint64, tag = "3")]
+    pub batch_index: u64,
+    /// `batch_reward_commitment(chain_id, batch, committer)`.
+    #[prost(bytes = "vec", tag = "4")]
+    pub commitment: Vec<u8>,
+}
+
+/// `MsgClaimBatchReward` -- claim a finalized based batch's reward for the
+/// account that committed to it, when the submission did not name it.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct MsgClaimBatchReward {
+    /// Claimer (signer) address.
+    #[prost(string, tag = "1")]
+    pub claimer: String,
+    /// Target rollup id.
+    #[prost(string, tag = "2")]
+    pub rollup_id: String,
+    /// Batch index.
+    #[prost(uint64, tag = "3")]
+    pub batch_index: u64,
+}
+
+/// The response of `MsgClaimBatchReward`: the uqor paid.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct MsgClaimBatchRewardResponse {
+    /// The uqor paid.
+    #[prost(uint64, tag = "1")]
+    pub paid: u64,
+}
+
 /// A trait giving each `rdk` message its Cosmos type URL and proto encoding.
 pub trait RdkMsg: Message + Sized {
     /// The message's short name (e.g. `MsgCreateRollup`).
@@ -439,6 +492,9 @@ impl_rdk_msg!(
 );
 impl_rdk_msg!(MsgSetRollupMembers, "MsgSetRollupMembers");
 impl_rdk_msg!(MsgSetRollupMembersResponse, "MsgSetRollupMembersResponse");
+impl_rdk_msg!(MsgCommitBatchReward, "MsgCommitBatchReward");
+impl_rdk_msg!(MsgClaimBatchReward, "MsgClaimBatchReward");
+impl_rdk_msg!(MsgClaimBatchRewardResponse, "MsgClaimBatchRewardResponse");
 
 impl RdkMsg for MsgRegisterKemKey {
     const NAME: &'static str = "MsgRegisterKEMKey";

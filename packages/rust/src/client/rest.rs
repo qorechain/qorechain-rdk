@@ -512,6 +512,50 @@ impl RestClient {
             .unwrap_or_default())
     }
 
+    /// The account's number (`/cosmos/auth/v1beta1/accounts/{addr}`), what a
+    /// transaction is signed with; `None` when the node does not report one.
+    pub fn get_account_number(&self, address: &str) -> Result<Option<u64>, RestError> {
+        let body = self.get(&format!(
+            "/cosmos/auth/v1beta1/accounts/{}",
+            urlencode(address)
+        ))?;
+        let acct = &body["account"];
+        let n = [
+            &acct["account_number"],
+            &acct["base_account"]["account_number"],
+            &acct["base_vesting_account"]["base_account"]["account_number"],
+        ]
+        .into_iter()
+        .find_map(|v| match v {
+            Value::String(s) => s.parse::<u64>().ok(),
+            Value::Number(n) => n.as_u64(),
+            _ => None,
+        });
+        Ok(n)
+    }
+
+    /// The account's current sequence (`/cosmos/auth/v1beta1/accounts/{addr}`),
+    /// `None` when the node does not report one.
+    pub fn get_account_sequence(&self, address: &str) -> Result<Option<u64>, RestError> {
+        let body = self.get(&format!(
+            "/cosmos/auth/v1beta1/accounts/{}",
+            urlencode(address)
+        ))?;
+        let acct = &body["account"];
+        let seq = [
+            &acct["sequence"],
+            &acct["base_account"]["sequence"],
+            &acct["base_vesting_account"]["base_account"]["sequence"],
+        ]
+        .into_iter()
+        .find_map(|v| match v {
+            Value::String(s) => s.parse::<u64>().ok(),
+            Value::Number(n) => n.as_u64(),
+            _ => None,
+        });
+        Ok(seq)
+    }
+
     /// A transaction by hash (the raw `/cosmos/tx/v1beta1/txs/{hash}` response).
     pub fn get_tx(&self, hash: &str) -> Result<Value, RestError> {
         self.get(&format!("/cosmos/tx/v1beta1/txs/{}", urlencode(hash)))

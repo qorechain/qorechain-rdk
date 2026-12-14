@@ -543,6 +543,10 @@ func registerKEMKeyError(publicKey []byte) string {
 	if len(publicKey) != EncapsulationKeySize {
 		return fmt.Sprintf("an ML-KEM-1024 key is %d bytes, got %d", EncapsulationKeySize, len(publicKey))
 	}
+	if IsWeakMLKEMPublicKey(publicKey) {
+		// The chain refuses a key without post-quantum structure (pqc 230).
+		return "the ML-KEM encapsulation key is all zeros, so it is not a real key; the chain refuses it. Generate a new key pair"
+	}
 	return ""
 }
 

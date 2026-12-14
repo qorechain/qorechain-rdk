@@ -89,3 +89,66 @@ mod tests {
         assert!(find_rdk_event(&events, "rollup_paused").is_none());
     }
 }
+
+/// The rollup creation burn, read from a creation transaction's events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RollupCreationBurn {
+    /// The uqor burned, as a decimal string without a denom.
+    pub amount_uqor: String,
+    /// The rollup the burn paid for (empty when the transaction names none).
+    pub rollup_id: String,
+    /// The message index the burn belongs to (empty when the event has none).
+    pub msg_index: String,
+    /// Whether the burn event itself named the rollup (newer chains add `rollup_id`).
+    pub named: bool,
+}
+
+fn attr_map(e: &RawEvent) -> BTreeMap<String, String> {
+    e.attributes.iter().cloned().collect()
+}
+
+/// The creation burns in a transaction's events: each `burn` event with
+/// `source = rollup_create`. Chains that add `rollup_id` to the event name the
+/// rollup there; on chains that do not, the rollup comes from the
+/// `rollup_created` event with the same `msg_index` (or the only one, when
+/// the events carry no index). The bank module's own `burn` event (`burner`,
+/// no `source`) is skipped.
+pub fn parse_rollup_creation_burns(events: &[RawEvent]) -> Vec<RollupCreationBurn> {
+    let created: Vec<BTreeMap<String, String>> = events
+        .iter()
+        .filter(|e| e.event_type == "rollup_created")
+        .map(attr_map)
+        .collect();
+    let mut out = Vec::new();
+    for e in events.iter().filter(|e| e.event_type == "burn") {
+        let a = attr_map(e);
+        if a.get("source").map(String::as_str) != Some("rollup_create") {
+            continue;
+        }
+        let amount = a.get("amount").map(|s| s.trim()).unwrap_or("");
+        let amount = amount.strip_suffix("uqor").unwrap_or(amount).to_string();
+        let msg_index = a.get("msg_index").cloned().unwrap_or_default();
+        let mut rollup_id = a.get("rollup_id").cloned().unwrap_or_default();
+        let named = !rollup_id.is_empty();
+        if !named {
+            let by_index = created
+                .iter()
+                .find(|c| !msg_index.is_empty() && c.get("msg_index") == Some(&msg_index));
+            let m = by_index.or(if created.len() == 1 {
+                created.first()
+            } else {
+                None
+            });
+            rollup_id = m
+                .and_then(|c| c.get("rollup_id").cloned())
+                .unwrap_or_default();
+        }
+        out.push(RollupCreationBurn {
+            amount_uqor: amount,
+            rollup_id,
+            msg_index,
+            named,
+        });
+    }
+    out
+}

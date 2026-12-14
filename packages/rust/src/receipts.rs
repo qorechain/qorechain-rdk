@@ -45,6 +45,15 @@ pub enum ReceiptError {
     /// No state anchor exists for the layer yet.
     #[error("no state anchor found for layer \"{0}\"")]
     NoAnchor(String),
+    /// The batch has no state anchor and never will: it was submitted without
+    /// the rollup creator's anchor signature.
+    #[error("{}", no_anchor_message(.rollup_id, *.batch_index))]
+    BatchNotAnchorable {
+        /// The rollup id.
+        rollup_id: String,
+        /// The batch index.
+        batch_index: u64,
+    },
     /// The chain rejected the batch: it has no settlement receipt.
     #[error("batch {0} was rejected; it has no settlement receipt")]
     Rejected(u64),
@@ -401,6 +410,32 @@ fn receipt_from_parts(
 /// Main Chain). Errors if the rollup has no layer, the batch is missing or was
 /// rejected, or no anchor for the batch covers its state root yet. A receipt
 /// for a batch that is not finalized yet verifies as pending.
+/// The message for a batch that has no state anchor: it was submitted
+/// without the rollup creator's ML-DSA-87 anchor signature.
+pub fn no_anchor_message(rollup_id: &str, batch_index: u64) -> String {
+    format!(
+        "batch {batch_index} of rollup \"{rollup_id}\" has no state anchor: it was submitted without the rollup \
+         creator's ML-DSA-87 anchor signature, so it can never yield a settlement receipt. Submit later batches \
+         with the creator's anchor signature (the kit adds it when the creator's post-quantum key signs)."
+    )
+}
+
+fn not_found_as_no_anchor<T>(
+    r: Result<T, crate::client::rest::RestError>,
+    rollup_id: &str,
+    batch_index: u64,
+) -> Result<T, ReceiptError> {
+    match r {
+        Err(crate::client::rest::RestError::Status { status: 404, .. }) => {
+            Err(ReceiptError::BatchNotAnchorable {
+                rollup_id: rollup_id.to_string(),
+                batch_index,
+            })
+        }
+        other => other.map_err(ReceiptError::from),
+    }
+}
+
 pub fn build_settlement_receipt(
     client: &RdkClient,
     rollup_id: &str,
@@ -420,7 +455,11 @@ pub fn build_settlement_receipt(
         bytes_to_hex(&decode_wire_bytes(&batch.state_root))
     };
 
-    let anchors = client.rest.get_anchors(&rollup.layer_id)?;
+    let anchors = not_found_as_no_anchor(
+        client.rest.get_anchors(&rollup.layer_id),
+        rollup_id,
+        batch_index,
+    )?;
     let covering = anchors
         .iter()
         // A settlement anchor's layer height is its batch index: an anchor for
@@ -433,10 +472,17 @@ pub fn build_settlement_receipt(
         .cloned();
     let anchor = match covering.clone() {
         Some(a) => a,
-        None => client.rest.get_latest_anchor(&rollup.layer_id)?,
+        None => not_found_as_no_anchor(
+            client.rest.get_latest_anchor(&rollup.layer_id),
+            rollup_id,
+            batch_index,
+        )?,
     };
     if anchor.state_root.is_empty() {
-        return Err(ReceiptError::NoAnchor(rollup.layer_id.clone()));
+        return Err(ReceiptError::BatchNotAnchorable {
+            rollup_id: rollup_id.to_string(),
+            batch_index,
+        });
     }
     if covering.is_none() {
         return Err(ReceiptError::NotAnchored {

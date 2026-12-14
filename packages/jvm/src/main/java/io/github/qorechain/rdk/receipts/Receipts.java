@@ -390,6 +390,16 @@ public final class Receipts {
         return r;
     }
 
+    /**
+     * The message for a batch that has no state anchor: it was submitted without the rollup
+     * creator's ML-DSA-87 anchor signature, so it can never yield a settlement receipt.
+     */
+    public static String noAnchorMessage(String rollupId, long batchIndex) {
+        return "batch " + batchIndex + " of rollup \"" + rollupId + "\" has no state anchor: it was submitted without the rollup "
+                + "creator's ML-DSA-87 anchor signature, so it can never yield a settlement receipt. Submit later batches "
+                + "with the creator's anchor signature (the kit adds it when the creator's post-quantum key signs).";
+    }
+
     /** {@link #buildSettlementReceipt(RdkClient, String, int)} against a bare {@link RestClient}. */
     public static SettlementReceipt buildSettlementReceipt(
             RestClient rest, String rollupId, int batchIndex) {
@@ -410,7 +420,15 @@ public final class Receipts {
                         ? ""
                         : Bytes.bytesToHex(Bytes.decodeWireBytes(batch.stateRoot));
 
-        List<AnchorView> anchors = rest.getAnchors(rollup.layerId);
+        List<AnchorView> anchors;
+        try {
+            anchors = rest.getAnchors(rollup.layerId);
+        } catch (RestClient.RestStatusException e) {
+            if (e.statusCode == 404) {
+                throw new RuntimeException(noAnchorMessage(rollupId, batchIndex), e);
+            }
+            throw e;
+        }
         AnchorView covering = null;
         for (AnchorView a : anchors) {
             // A settlement anchor's layer height is its batch index: an anchor for another index
@@ -423,9 +441,17 @@ public final class Receipts {
                 break;
             }
         }
-        AnchorView anchor = covering != null ? covering : rest.getLatestAnchor(rollup.layerId);
+        AnchorView anchor;
+        try {
+            anchor = covering != null ? covering : rest.getLatestAnchor(rollup.layerId);
+        } catch (RestClient.RestStatusException e) {
+            if (e.statusCode == 404) {
+                throw new RuntimeException(noAnchorMessage(rollupId, batchIndex), e);
+            }
+            throw e;
+        }
         if (anchor.stateRoot == null || anchor.stateRoot.isEmpty()) {
-            throw new RuntimeException("no state anchor found for layer \"" + rollup.layerId + "\"");
+            throw new RuntimeException(noAnchorMessage(rollupId, batchIndex));
         }
         if (covering == null) {
             throw new RuntimeException(

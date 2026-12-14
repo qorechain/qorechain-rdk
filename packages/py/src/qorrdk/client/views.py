@@ -78,6 +78,15 @@ class ParamsView:
     posted_data_retention_blocks: Optional[int] = None
     #: Bond a qledger-v1 batch submitter must hold, in uqor (v3.2.8+).
     min_submitter_bond: Optional[str] = None
+    #: Chain v3.3.0+ (``rdk-batch-rewards``), effective values: the share of a
+    #: based zk rollup's data fees held for the prover, and of a based rollup
+    #: without a validity proof for its proposer, in basis points. ``None``
+    #: from an older node.
+    prover_reward_bps: Optional[int] = None
+    proposer_reward_bps: Optional[int] = None
+    batch_rewards_off: Optional[bool] = None
+    #: Chain v3.3.0+: blocks a reward commitment is held before it is pruned.
+    batch_reward_commit_ttl_blocks: Optional[int] = None
 
 
 @dataclass
@@ -123,6 +132,8 @@ class RollupView:
     members_epoch: int = 0
     #: Chain v3.2.8+: uqor deposited into a qledger-v1 rollup and not withdrawn.
     deposit_pool: str = "0"
+    #: Chain v3.3.0+: uqor of the rollup's data fees held for its batches' submitters.
+    batch_reward_pool: str = "0"
 
 
 @dataclass
@@ -162,6 +173,12 @@ class BatchView:
     #: tree root with it modulo r (:func:`~qorrdk.zk.withdrawals_root_matches`),
     #: not byte for byte.
     withdrawals_root_reduced: bool = False
+    #: Chain v3.3.0+ (based rollups): the uqor of data fees the batch's inbox
+    #: range earned its submitter, and what was paid when it became final.
+    reward_claim: str = "0"
+    reward_paid: str = "0"
+    #: Chain v3.3.0+: who the reward is paid to ("" while unclaimed).
+    reward_to: str = ""
 
 
 @dataclass
@@ -285,6 +302,12 @@ def map_pqc_account_view(raw: RawRecord) -> PqcAccountView:
     )
 
 
+def _optional_bool(v) -> Optional[bool]:
+    if v is None or v == "":
+        return None
+    return v is True or v == "true"
+
+
 def map_params_view(raw: RawRecord) -> ParamsView:
     return ParamsView(
         max_rollups=_num(_pick(raw, "max_rollups", "maxRollups")),
@@ -314,6 +337,12 @@ def map_params_view(raw: RawRecord) -> ParamsView:
             _pick(raw, "posted_data_retention_blocks", "postedDataRetentionBlocks")
         ),
         min_submitter_bond=_optional_str(_pick(raw, "min_submitter_bond", "minSubmitterBond")),
+        prover_reward_bps=_optional_num(_pick(raw, "prover_reward_bps", "proverRewardBps")),
+        proposer_reward_bps=_optional_num(_pick(raw, "proposer_reward_bps", "proposerRewardBps")),
+        batch_rewards_off=_optional_bool(_pick(raw, "batch_rewards_off", "batchRewardsOff")),
+        batch_reward_commit_ttl_blocks=_optional_num(
+            _pick(raw, "batch_reward_commit_ttl_blocks", "batchRewardCommitTtlBlocks")
+        ),
     )
 
 
@@ -389,6 +418,7 @@ def map_rollup_view(raw: RawRecord) -> RollupView:
         members=_str_list(_pick(raw, "members")),
         members_epoch=_num(_pick(raw, "members_epoch", "membersEpoch")),
         deposit_pool=_str(_pick(raw, "deposit_pool", "depositPool"), "0"),
+        batch_reward_pool=_str(_pick(raw, "batch_reward_pool", "batchRewardPool"), "0"),
     )
 
 
@@ -412,6 +442,9 @@ def map_batch_view(raw: RawRecord) -> BatchView:
         withdrawals_root_reduced=(
             _pick(raw, "withdrawals_root_reduced", "withdrawalsRootReduced") is True
         ),
+        reward_claim=_str(_pick(raw, "reward_claim", "rewardClaim"), "0"),
+        reward_paid=_str(_pick(raw, "reward_paid", "rewardPaid"), "0"),
+        reward_to=_str(_pick(raw, "reward_to", "rewardTo")),
     )
 
 

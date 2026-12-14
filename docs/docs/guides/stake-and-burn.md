@@ -74,6 +74,17 @@ const createMsg = config.toCreateMsg(account.address, {
 const res = await tx.createRollup(createMsg);
 ```
 
+## Read the burn from the creation transaction
+
+The creation transaction records the burn as a `burn` event with
+`source=rollup_create`. Newer chains also put the rollup id on that event;
+older ones leave it out, so match it to the `rollup_created` event of the same
+message. `parseRollupCreationBurns(events)` reads both forms and returns the
+amount in uqor, the rollup id, the message index and whether the event named
+the rollup itself (`ParseRollupCreationBurns` in Go,
+`parse_rollup_creation_burns` in Python and Rust, `Events.parseRollupCreationBurns`
+in Java).
+
 Show the estimated cost to the operator before broadcasting so there are no
 surprises. QOR has 10^6 base `uqor` units — use `qorToUqor` / `uqorToQor` to
 convert. See the [Quickstart](../quickstart.md) for the full create flow.

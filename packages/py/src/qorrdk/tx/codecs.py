@@ -122,6 +122,13 @@ class MsgSubmitBatch:
     #: last post this batch consumes; ``data_hash`` must then be the inbox range
     #: commitment. Zero for every other rollup.
     inbox_end: int = 0
+    #: Fields 10 and 11: the rollup creator's ML-DSA-87 anchor signature and
+    #: the validator set hash it signs over (empty when not anchored).
+    anchor_signature: bytes = b""
+    validator_set_hash: bytes = b""
+    #: Field 13 (chain v3.3.0+): who a based batch's reward is paid to; the
+    #: account must have committed to this exact batch in an earlier block.
+    reward_to: str = ""
 
     type_url = f"{TYPE_URL_PREFIX}MsgSubmitBatch"
 
@@ -136,7 +143,10 @@ class MsgSubmitBatch:
             + _bytes_field(7, self.data_hash)
             + _bytes_field(8, self.proof)
             + _bytes_field(9, self.withdrawals_root)
+            + _bytes_field(10, self.anchor_signature)
+            + _bytes_field(11, self.validator_set_hash)
             + _varint_field(12, self.inbox_end)
+            + _string_field(13, self.reward_to)
         )
 
 
@@ -553,6 +563,52 @@ class MsgRegisterKEMKey(_TableMsg):
     )
 
 
+@dataclass
+class MsgCommitBatchReward(_TableMsg):
+    """Commits ``committer`` to a based batch before it is submitted (chain
+    v3.3.0+), so its reward can be paid to ``committer``."""
+
+    committer: str = ""
+    rollup_id: str = ""
+    batch_index: int = 0
+    commitment: bytes = b""
+
+    type_url = f"{TYPE_URL_PREFIX}MsgCommitBatchReward"
+    _FIELDS = (
+        (1, "committer", _STRING),
+        (2, "rollup_id", _STRING),
+        (3, "batch_index", _UINT),
+        (4, "commitment", _BYTES),
+    )
+
+
+@dataclass
+class MsgClaimBatchReward(_TableMsg):
+    """Claims a finalized based batch's reward for the account that committed
+    to it, when the submission did not name it (chain v3.3.0+)."""
+
+    claimer: str = ""
+    rollup_id: str = ""
+    batch_index: int = 0
+
+    type_url = f"{TYPE_URL_PREFIX}MsgClaimBatchReward"
+    _FIELDS = (
+        (1, "claimer", _STRING),
+        (2, "rollup_id", _STRING),
+        (3, "batch_index", _UINT),
+    )
+
+
+@dataclass
+class MsgClaimBatchRewardResponse(_TableMsg):
+    """The uqor paid by a claim."""
+
+    paid: int = 0
+
+    type_url = f"{TYPE_URL_PREFIX}MsgClaimBatchRewardResponse"
+    _FIELDS = ((1, "paid", _UINT),)
+
+
 __all__ = [
     "TYPE_URL_PREFIX",
     "PQC_TYPE_URL_PREFIX",
@@ -578,4 +634,7 @@ __all__ = [
     "MsgSetRollupMembers",
     "MsgSetRollupMembersResponse",
     "MsgRegisterKEMKey",
+    "MsgCommitBatchReward",
+    "MsgClaimBatchReward",
+    "MsgClaimBatchRewardResponse",
 ]

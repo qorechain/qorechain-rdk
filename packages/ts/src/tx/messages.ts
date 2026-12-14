@@ -9,6 +9,7 @@ import * as codecs from "./codecs";
 import { toBytes } from "../utils/bytes";
 import { vmTypeWireValue } from "../config/enums";
 import { batchRewardCommitment } from "../rewards";
+import { assertPqcKeyStructure } from "../pqckeys";
 
 type Numeric = string | number | bigint;
 type Bytes = string | Uint8Array;
@@ -387,6 +388,8 @@ export const ML_KEM_1024_ALGORITHM_ID = 2;
 
 /** Publish an ML-KEM-1024 encapsulation key (1568 bytes) in the chain's KEM registry. */
 export function registerKemKeyMsg(input: { sender: string; publicKey: Bytes; algorithmId?: number }): EncodeObject {
+  // The chain refuses a key without post-quantum structure (pqc 230).
+  assertPqcKeyStructure(toBytes(input.publicKey), "ml-kem", "encapsulation key");
   return {
     typeUrl: codecs.MsgRegisterKEMKey.typeUrl,
     value: codecs.MsgRegisterKEMKey.fromPartial({

@@ -117,16 +117,174 @@ export const RDK_ERRORS: Readonly<Record<number, RdkErrorInfo>> = {
   },
   53: { kind: "invalid_envelope", message: "the post is not a valid envelope to the rollup's members" },
   54: { kind: "deposit_pool_not_empty", message: "the rollup still holds user deposits" },
+  55: {
+    kind: "post_not_tx_visible",
+    message: "rollup data must be posted where the rollup's watchers read it",
+    hint: "send MsgPostRollupData as a top-level message of its own transaction, not inside authz or a group proposal",
+  },
+  56: { kind: "batch_rewards_disabled", message: "batch rewards are not enabled at this height" },
+  57: {
+    kind: "invalid_batch_reward_commitment",
+    message: "invalid batch reward commitment",
+    hint: "commit in an earlier block than the batch, at most 15 indexes ahead of the next batch, to batchRewardCommitment(chainId, batch, committer)",
+  },
+  58: {
+    kind: "batch_reward_not_claimable",
+    message: "the batch reward cannot be claimed",
+    hint: "only the account that committed to the batch in an earlier block can claim, once, and not when submission already bound the payee",
+  },
+  70: { kind: "deposits_unresolved", message: "deposits made before the switch are not resolved" },
 };
 
-/** {@link decodeTxError}, plus the `rdk` codespace. */
+/**
+ * The `pqc` codespace codes a rollup operator meets when the kit registers
+ * its post-quantum keys, with what to do about each.
+ */
+export const PQC_ERRORS: Readonly<Record<number, RdkErrorInfo>> = {
+  7: {
+    kind: "pqc_key_already_registered",
+    message: "this account already has a post-quantum key",
+    hint: "nothing to do when it is this key; otherwise sign with the registered key or rotate it",
+  },
+  230: {
+    kind: "pqc_weak_key",
+    message: "the post-quantum public key gives no post-quantum protection",
+    hint: "generate a new key pair with the SDK; this key cannot be registered",
+  },
+  231: {
+    kind: "pqc_proof_of_possession",
+    message: "the key registration has no valid proof of possession",
+    hint: "the registration must carry the key's own signature over its proof bytes for this chain id and account; the kit adds it, so update the kit and send the registration again once (a missing proof is refused in CheckTx with no fee charged; an invalid proof that reaches a block costs the fee)",
+  },
+  232: {
+    kind: "pqc_key_reused",
+    message: "this post-quantum key was used by this account before",
+    hint: "rotate to a key the account never held",
+  },
+  233: { kind: "pqc_last_algorithm", message: "no active post-quantum signature algorithm would remain" },
+  234: {
+    kind: "pqc_maintenance_needs_hybrid",
+    message: "key maintenance from an account with a key needs the hybrid signature",
+    hint: "sign the rotation or migration hybrid with the account's current key",
+  },
+  250: { kind: "kem_registry_disabled", message: "the KEM key registry is not enabled on this chain yet" },
+  251: { kind: "invalid_kem_key", message: "invalid KEM public key", hint: "publish an ML-KEM-1024 encapsulation key (1568 bytes)" },
+  252: { kind: "kem_key_not_found", message: "the recipient has no KEM key published" },
+  253: { kind: "kem_key_unchanged", message: "this KEM key is already published for this account" },
+  254: {
+    kind: "kem_needs_signature_key",
+    message: "publishing a KEM key needs a registered post-quantum signature key",
+    hint: "register the account's ML-DSA-87 key first",
+  },
+};
+
+/**
+ * The chain's own text for each code this kit decodes, as it appears in a
+ * refusal at fee simulation (which carries the text but no code).
+ */
+export const CHAIN_ERROR_TEXT: Readonly<Record<string, Readonly<Record<number, string>>>> = {
+  rdk: {
+    2: "rollup not found",
+    3: "rollup already exists",
+    4: "rollup not active",
+    5: "maximum rollups reached",
+    6: "insufficient stake amount",
+    7: "unauthorized \u2014 only creator can manage rollup",
+    8: "batch not found",
+    9: "batch already finalized",
+    10: "challenge window closed or not applicable",
+    11: "invalid proof",
+    12: "proof required for this settlement mode",
+    13: "DA blob exceeds maximum size",
+    14: "DA blob not found",
+    15: "Celestia DA backend is stubbed in v1.3.0",
+    16: "invalid settlement mode",
+    17: "invalid sequencer mode",
+    18: "invalid proof system",
+    19: "based settlement requires based sequencer",
+    20: "challenge bond is required",
+    21: "ZK verification key not configured for rollup",
+    22: "STARK proof verification is not yet supported",
+    23: "ZK proof verification failed",
+    24: "no open challenge for this batch",
+    25: "batch is not in challenged state",
+    26: "batch data not available: no DA blob matches the data hash",
+    27: "batch is not finalized: cross-layer withdrawals require a finalized batch",
+    28: "withdrawal already executed",
+    29: "withdrawal proof does not match the batch withdrawals root",
+    30: "invalid rollup id",
+    31: "the signed state anchor for this batch was refused",
+    32: "rollup escrow does not cover the withdrawal",
+    33: "malformed withdrawal message",
+    34: "rdk parameter updates are not enabled at this height",
+    35: "invalid rdk parameters",
+    36: "rollup has a batch that is not settled yet",
+    37: "rdk verification key registration is not enabled at this height",
+    38: "invalid ZK verification key",
+    39: "verification key can only be changed by governance after the first batch",
+    40: "rollup reached max_batches_per_block in this block",
+    41: "rollup data posting is not enabled at this height",
+    42: "rollup data exceeds the per-message limit",
+    43: "rollup data limit for this block reached",
+    44: "based sequencing is not enabled at this height",
+    45: "based sequencing is not available for this rollup",
+    46: "batch does not match the rollup inbox",
+    47: "this rollup mode is not enabled at this height",
+    48: "invalid rollup execution or privacy mode",
+    49: "submitter bond required",
+    50: "submitter bond is still locked",
+    51: "fraud proof does not show the batch invalid",
+    52: "this STARK verification key proves no rollup statement",
+    53: "post is not a valid envelope to the rollup's members",
+    54: "rollup still holds user deposits",
+    55: "rollup data must be posted where the rollup's watchers read it",
+    56: "batch rewards are not enabled at this height",
+    57: "invalid batch reward commitment",
+    58: "batch reward cannot be claimed",
+    70: "deposits made before the switch are not resolved",
+  },
+  pqc: {
+    7: "PQC account already registered",
+    230: "PQC public key gives no post-quantum protection",
+    231: "PQC proof of possession does not verify",
+    232: "PQC key was used by this account before",
+    233: "no active PQC signature algorithm would remain",
+    234: "PQC key maintenance from a keyed account needs the hybrid signature",
+    250: "the KEM key registry is not enabled on this chain yet",
+    251: "invalid KEM public key",
+    252: "no KEM key published for this account",
+    253: "this KEM key is already published for this account",
+    254: "publishing a KEM key needs a registered post-quantum signature key",
+  },
+  sdk: {
+    4: "unauthorized",
+    5: "insufficient funds",
+    11: "out of gas",
+    13: "insufficient fee",
+    19: "tx already in mempool",
+    32: "incorrect account sequence",
+  },
+};
+
+/**
+ * A batch challenged after another challenger already had it rejected: the
+ * chain answers "batch N is rejected: batch already finalized" (rdk 9).
+ */
+const ALREADY_REJECTED: RdkErrorInfo = {
+  kind: "batch_already_rejected",
+  message: "the batch was already rejected by another challenger",
+  hint: "nothing to do: the fraud was caught; the challenge that won took the bond",
+};
+
+/** {@link decodeTxError}, plus the `rdk` and `pqc` codespaces. */
 export function decodeRdkTxError(input: TxErrorInput): DecodedTxError & { hint?: string } {
-  if (input.codespace === "rdk") {
-    const info = RDK_ERRORS[input.code];
+  if (input.codespace === "rdk" || input.codespace === "pqc") {
+    let info = (input.codespace === "rdk" ? RDK_ERRORS : PQC_ERRORS)[input.code];
+    if (input.codespace === "rdk" && input.code === 9 && /\bis rejected\b/.test(input.rawLog ?? "")) info = ALREADY_REJECTED;
     if (info) {
       return {
         code: input.code,
-        codespace: "rdk",
+        codespace: input.codespace,
         kind: info.kind,
         message: info.hint ? `${info.message} (${info.hint})` : info.message,
         hint: info.hint,
@@ -135,4 +293,77 @@ export function decodeRdkTxError(input: TxErrorInput): DecodedTxError & { hint?:
     }
   }
   return decodeTxError(input);
+}
+
+/** A refusal at fee simulation, decoded from its text. */
+export interface DecodedSimulateError {
+  /** The registered code, or 0 when the text names no code this kit knows. */
+  code: number;
+  /** "rdk", "pqc" or "sdk"; "" when unknown. */
+  codespace: string;
+  kind: string;
+  /** The readable message, with the hint when there is one. */
+  message: string;
+  hint?: string;
+  /** What the chain said about this case, before the registered text (e.g. "batch index 400 outside the commitment window 1..16"). */
+  detail: string;
+  /** The text as received. */
+  raw: string;
+}
+
+/** The SDK codes a fee simulation commonly refuses with, by kind. */
+const SDK_SIMULATE_ERRORS: Readonly<Record<number, RdkErrorInfo>> = {
+  4: { kind: "unauthorized", message: "unauthorized" },
+  5: { kind: "insufficient_funds", message: "insufficient funds" },
+  11: { kind: "out_of_gas", message: "out of gas" },
+  13: { kind: "insufficient_fee", message: "insufficient fee", hint: "pay at least 0.1 uqor per unit of gas" },
+  19: { kind: "tx_in_mempool", message: "the transaction is already in the mempool" },
+  32: { kind: "wrong_sequence", message: "incorrect account sequence" },
+};
+
+/**
+ * Decode a refusal at fee simulation. A simulation carries the chain's error
+ * text but no ABCI code ("... message index: 0: <detail>: <registered text>
+ * [file:line] ..."; without the message index, the text after the last
+ * "desc = "), so the registered text is matched back to its code: the
+ * longest known text the message ends with (before the bracketed source
+ * location), else the longest known text anywhere in it.
+ */
+export function decodeSimulateError(text: string): DecodedSimulateError {
+  const raw = String(text ?? "");
+  const marker = raw.lastIndexOf("message index: ");
+  let body = raw;
+  if (marker >= 0) {
+    const m = /^message index: \d+: /.exec(raw.slice(marker));
+    if (m) body = raw.slice(marker + m[0].length);
+  } else {
+    const desc = raw.lastIndexOf("desc = ");
+    if (desc >= 0) body = raw.slice(desc + "desc = ".length);
+  }
+  const bracket = body.indexOf(" [");
+  const head = (bracket >= 0 ? body.slice(0, bracket) : body).trim();
+  let best: { codespace: string; code: number; text: string; ends: boolean } | undefined;
+  for (const codespace of ["rdk", "pqc", "sdk"]) {
+    for (const [code, t] of Object.entries(CHAIN_ERROR_TEXT[codespace])) {
+      const ends = head.endsWith(t);
+      if (!ends && !head.includes(t)) continue;
+      const better =
+        !best || (ends && !best.ends) || (ends === best.ends && t.length > best.text.length);
+      if (better) best = { codespace, code: Number(code), text: t, ends };
+    }
+  }
+  if (!best) return { code: 0, codespace: "", kind: "unknown", message: head || raw, detail: "", raw };
+  const detail = best.ends ? head.slice(0, head.length - best.text.length).replace(/[:\s]+$/, "") : "";
+  const table = best.codespace === "rdk" ? RDK_ERRORS : best.codespace === "pqc" ? PQC_ERRORS : SDK_SIMULATE_ERRORS;
+  let info = table[best.code];
+  if (best.codespace === "rdk" && best.code === 9 && /\bis rejected\b/.test(head)) info = ALREADY_REJECTED;
+  return {
+    code: best.code,
+    codespace: best.codespace,
+    kind: info.kind,
+    message: detail ? `${info.message}: ${detail}` : info.message,
+    hint: info.hint,
+    detail,
+    raw,
+  };
 }

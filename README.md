@@ -16,15 +16,23 @@ developer-facing front door for launching rollups on the network.
 
 | Package | Language | Status |
 | --- | --- | --- |
-| `@qorechain/rdk` | TypeScript | Available (v0.9.1) |
-| `@qorechain/rdk-cli` (`qorollup`) | Operator CLI | Available (v0.9.1) |
-| `create-qorechain-rollup` | Project scaffolding CLI | Available (v0.9.1) |
-| `qorechain-rdk` (Python) | Python | Available on PyPI (v0.9.1) |
-| `github.com/qorechain/qorechain-rdk/packages/go` | Go | Available (v0.9.1) |
-| `qorechain-rdk` (Rust crate) | Rust | Available on crates.io (v0.9.1) |
-| `io.github.qorechain:qorechain-rdk` | Java (JVM) | Available on Maven Central (v0.9.1) |
+| `@qorechain/rdk` | TypeScript | Available (v0.10.0) |
+| `@qorechain/rdk-cli` (`qorollup`) | Operator CLI | Available (v0.10.0) |
+| `create-qorechain-rollup` | Project scaffolding CLI | Available (v0.10.0) |
+| `qorechain-rdk` (Python) | Python | Available on PyPI (v0.10.0) |
+| `github.com/qorechain/qorechain-rdk/packages/go` | Go | Available (v0.10.0) |
+| `qorechain-rdk` (Rust crate) | Rust | Available on crates.io (v0.10.0) |
+| `io.github.qorechain:qorechain-rdk` | Java (JVM) | Available on Maven Central (v0.10.0) |
 
 ## What's new
+
+**0.10.0**: support for QoreChain v3.3.0 in all five languages: batch rewards
+for based rollups (commit, submit with `rewardTo`, claim), fees at the chain's
+minimum gas price by default, readable refusals from fee simulation, a
+resend check after a broadcast with an unknown outcome, the rollup creation
+burn read in both event forms, and a local refusal of an all-zero post-quantum
+key. Also fixes settlement receipts for batches that are
+not final yet. See the [changelog](CHANGELOG.md).
 
 **0.9.1**: qledger-v1 watchers and batch submitters read back posts made
 through authz `MsgExec` and x/group proposals (before, such a post stopped the
@@ -163,7 +171,7 @@ advisory service is unavailable.
 
 ## Quickstart (TypeScript)
 
-> The TypeScript package is published at v0.9.1 (`npm i @qorechain/rdk`).
+> The TypeScript package is published at v0.10.0 (`npm i @qorechain/rdk`).
 
 ```sh
 npm install @qorechain/rdk

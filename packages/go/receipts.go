@@ -3,6 +3,7 @@ package rdk
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -288,6 +289,14 @@ func AnchorSignBytes(layerID string, layerHeight uint64, stateRootHex, vshHex st
 	return AnchorSignBytesV1(layerID, layerHeight, stateRootHex, vshHex)
 }
 
+// NoAnchorMessage explains why a batch has no settlement receipt when its
+// layer holds no anchor: a batch submitted without the rollup creator's
+// ML-DSA-87 anchor signature writes no state anchor, so it can never yield a
+// receipt (the node answers 404 for the layer's anchors).
+func NoAnchorMessage(rollupID string, batchIndex uint64) string {
+	return fmt.Sprintf("batch %d of rollup %q has no state anchor: it was submitted without the rollup creator's ML-DSA-87 anchor signature, so it can never yield a settlement receipt. Submit later batches with the creator's anchor signature (the kit adds it when the creator's post-quantum key signs).", batchIndex, rollupID)
+}
+
 // BuildSettlementReceipt builds a settlement receipt for rollupID's batch
 // batchIndex: it resolves the rollup's layer, reads the batch's state root, and
 // finds the state anchor that commits that root to the Main Chain. It errors if
@@ -312,6 +321,9 @@ func BuildSettlementReceipt(ctx context.Context, client *RdkClient, rollupID str
 
 	anchors, err := client.Rest.GetAnchors(ctx, rollup.LayerID)
 	if err != nil {
+		if isNotFound(err) {
+			return SettlementReceipt{}, errors.New(NoAnchorMessage(rollupID, batchIndex))
+		}
 		return SettlementReceipt{}, err
 	}
 	var covering *AnchorView
@@ -328,12 +340,15 @@ func BuildSettlementReceipt(ctx context.Context, client *RdkClient, rollupID str
 	if anchor == nil {
 		latest, lerr := client.Rest.GetLatestAnchor(ctx, rollup.LayerID)
 		if lerr != nil {
+			if isNotFound(lerr) {
+				return SettlementReceipt{}, errors.New(NoAnchorMessage(rollupID, batchIndex))
+			}
 			return SettlementReceipt{}, lerr
 		}
 		anchor = &latest
 	}
 	if anchor.StateRoot == "" {
-		return SettlementReceipt{}, fmt.Errorf("no state anchor found for layer %q", rollup.LayerID)
+		return SettlementReceipt{}, errors.New(NoAnchorMessage(rollupID, batchIndex))
 	}
 	if covering == nil {
 		return SettlementReceipt{}, fmt.Errorf(

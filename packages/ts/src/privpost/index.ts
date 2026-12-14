@@ -23,6 +23,7 @@ import { gcm } from "@noble/ciphers/aes.js";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha256";
 import { toBytes } from "../utils/bytes";
+import { isWeakMlKemPublicKey } from "../pqckeys";
 
 const MAGIC = new TextEncoder().encode("QPRV");
 const VERSION = 1;
@@ -185,6 +186,10 @@ export function sealEnvelope(input: {
     const ek = toBytes(r.encapsulationKey);
     if (ek.length !== ENCAPSULATION_KEY_SIZE) {
       throw new Error(`privpost: key of ${r.member} is ${ek.length} bytes, want ${ENCAPSULATION_KEY_SIZE}`);
+    }
+    if (isWeakMlKemPublicKey(ek)) {
+      // Sealing to such a key would protect nothing: refuse rather than post.
+      throw new Error(`privpost: the key of ${r.member} gives no post-quantum protection; it cannot be sealed to`);
     }
     const { cipherText, sharedSecret } = ml_kem1024.encapsulate(ek, random(32));
     const wrapped = gcm(wrapKey(sharedSecret, input.chainId, input.rollupId, epoch, r.member), ZERO_NONCE).encrypt(contentKey);

@@ -89,4 +89,80 @@ public final class Events {
         }
         return null;
     }
+
+    /** A rollup creation burn: the fee burned when a rollup is created. */
+    public static final class RollupCreationBurn {
+        /** The uqor burned, as a decimal string without a denom. */
+        public final String amountUqor;
+        /** The rollup the burn paid for (empty when the transaction names none). */
+        public final String rollupId;
+        /** The message index the burn belongs to (empty when the event has none). */
+        public final String msgIndex;
+        /** Whether the burn event itself named the rollup (newer chains add {@code rollup_id}). */
+        public final boolean named;
+
+        public RollupCreationBurn(String amountUqor, String rollupId, String msgIndex, boolean named) {
+            this.amountUqor = amountUqor;
+            this.rollupId = rollupId;
+            this.msgIndex = msgIndex;
+            this.named = named;
+        }
+    }
+
+    private static Map<String, String> attrs(RawEvent e) {
+        Map<String, String> m = new LinkedHashMap<>();
+        for (EventAttribute a : e.attributes) {
+            m.put(a.key, a.value);
+        }
+        return m;
+    }
+
+    /**
+     * The rollup creation burns in a transaction's events ({@code burn} events with {@code
+     * source=rollup_create}), in both forms: with {@code rollup_id} on the burn (newer chains), or
+     * without it, matched to the {@code rollup_created} event of the same message index (or the
+     * only one).
+     */
+    public static List<RollupCreationBurn> parseRollupCreationBurns(List<RawEvent> events) {
+        List<Map<String, String>> created = new ArrayList<>();
+        for (RawEvent e : events) {
+            if ("rollup_created".equals(e.type)) {
+                created.add(attrs(e));
+            }
+        }
+        List<RollupCreationBurn> out = new ArrayList<>();
+        for (RawEvent e : events) {
+            if (!"burn".equals(e.type)) {
+                continue;
+            }
+            Map<String, String> a = attrs(e);
+            if (!"rollup_create".equals(a.get("source"))) {
+                continue;
+            }
+            String amount = a.getOrDefault("amount", "").trim();
+            if (amount.endsWith("uqor")) {
+                amount = amount.substring(0, amount.length() - 4);
+            }
+            String msgIndex = a.getOrDefault("msg_index", "");
+            String rollupId = a.getOrDefault("rollup_id", "");
+            boolean named = !rollupId.isEmpty();
+            if (!named) {
+                Map<String, String> match = null;
+                for (Map<String, String> c : created) {
+                    if (!msgIndex.isEmpty() && msgIndex.equals(c.get("msg_index"))) {
+                        match = c;
+                        break;
+                    }
+                }
+                if (match == null && created.size() == 1) {
+                    match = created.get(0);
+                }
+                if (match != null) {
+                    rollupId = match.getOrDefault("rollup_id", "");
+                }
+            }
+            out.add(new RollupCreationBurn(amount, rollupId, msgIndex, named));
+        }
+        return out;
+    }
 }

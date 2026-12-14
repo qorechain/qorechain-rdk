@@ -35,6 +35,7 @@ const sidebars: SidebarsConfig = {
         "guides/multi-vm",
         "guides/watchtower",
         "guides/rollup-data",
+        "guides/batch-rewards",
       ],
     },
     {

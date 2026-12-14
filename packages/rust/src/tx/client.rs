@@ -56,6 +56,12 @@ pub const PQC_REGISTRATION_TYPE_URLS: [&str; 3] = [
 /// The `pqc` codespace's "key already registered" refusal.
 pub const PQC_ALREADY_REGISTERED_CODE: u64 = 7;
 
+/// The `pqc` codespace's weak-key refusal (chain v3.3.0).
+pub const PQC_WEAK_KEY_CODE: u64 = 230;
+
+/// The `pqc` codespace's "proof of possession does not verify" (chain v3.3.0).
+pub const PQC_POP_INVALID_CODE: u64 = 231;
+
 /// Gas limit of the key-registration transaction the client sends for an
 /// account with no registered post-quantum key.
 pub const PQC_REGISTRATION_GAS_LIMIT: u64 = 600_000;
@@ -134,16 +140,21 @@ pub enum TxError {
     /// first other transaction, failed; the requested transaction was not sent.
     #[error("registering this account's post-quantum key failed: {0}")]
     PqcKeyRegistration(String),
+    /// The broadcast's outcome is unknown (timeout, lost connection, 5xx): the
+    /// transaction may still be included. Never resend blindly; call
+    /// [`RdkTxClient::check_before_resend`] first.
+    #[error(transparent)]
+    Uncertain(#[from] super::resend::BroadcastUncertainError),
 }
 
-/// Per-transaction options: the fee and an optional memo. The fee defaults to a
-/// zero-amount fee with the configured gas limit; set an explicit amount for
-/// fee-charging chains.
+/// Per-transaction options: the fee and an optional memo. A zero
+/// `fee_amount_uqor` (the default) means the chain's minimum for the gas limit,
+/// 0.1 uqor per gas rounded up ([`super::fees::minimum_fee_amount`]).
 #[derive(Debug, Clone)]
 pub struct TxOptions {
     /// Gas limit.
     pub gas_limit: u64,
-    /// Fee amount, in uqor.
+    /// Fee amount, in uqor. Zero means the minimum for `gas_limit`.
     pub fee_amount_uqor: u128,
     /// Optional memo.
     pub memo: String,
@@ -152,9 +163,21 @@ pub struct TxOptions {
 impl Default for TxOptions {
     fn default() -> Self {
         TxOptions {
-            gas_limit: 200_000,
+            gas_limit: super::fees::DEFAULT_GAS_LIMIT,
             fee_amount_uqor: 0,
             memo: String::new(),
+        }
+    }
+}
+
+impl TxOptions {
+    /// The fee this transaction pays: `fee_amount_uqor`, else (when zero) the
+    /// chain's minimum for `gas_limit`.
+    pub fn effective_fee_amount(&self) -> u128 {
+        if self.fee_amount_uqor == 0 {
+            super::fees::minimum_fee_amount(self.gas_limit)
+        } else {
+            self.fee_amount_uqor
         }
     }
 }
@@ -486,7 +509,7 @@ impl<S: Signer> RdkTxClient<S> {
             fee: SdkFee {
                 amount: vec![SdkCoin {
                     denom: BASE_DENOM.to_string(),
-                    amount: opts.fee_amount_uqor.to_string(),
+                    amount: opts.effective_fee_amount().to_string(),
                 }],
                 gas: opts.gas_limit.to_string(),
                 granter: String::new(),
@@ -513,7 +536,7 @@ impl<S: Signer> RdkTxClient<S> {
         let fee = Fee::from_amount_and_gas(
             Coin {
                 denom,
-                amount: opts.fee_amount_uqor,
+                amount: opts.effective_fee_amount(),
             },
             opts.gas_limit,
         );
@@ -556,8 +579,8 @@ impl<S: Signer> RdkTxClient<S> {
         opts: &TxOptions,
     ) -> Result<Value, TxError> {
         let Some(hybrid) = &self.hybrid else {
-            let tx_b64 = self.build_signed_tx(msg, opts)?;
-            return self.post_tx(tx_b64);
+            let tx = self.sign(to_any_message(msg), opts)?;
+            return self.post_tx(&tx);
         };
         let any = to_any_message(msg);
         // Since chain v3.2.3 (`pqc-keyless-extension-closed`) a key carried in
@@ -586,6 +609,9 @@ impl<S: Signer> RdkTxClient<S> {
         let keypair = &hybrid.pqc_keypair;
         validate_registered_pqc_key(KEY_TYPE, &keypair.public_key)
             .map_err(|e| fail(e.to_string()))?;
+        if crate::pqckeys::is_weak_ml_dsa_public_key(&keypair.public_key) {
+            return Err(fail(crate::pqckeys::WEAK_PQC_KEY_MESSAGE.to_string()));
+        }
         let proof = sign_proof_of_possession(
             &self.chain_id,
             &sender,
@@ -624,14 +650,51 @@ impl<S: Signer> RdkTxClient<S> {
             // key must be on chain before it is sent.
             let delivered = self.wait_for_inclusion(&checked.txhash)?;
             let outcome = TxOutcome::of(&delivered);
-            if outcome.code != 0 && !outcome.is_already_registered() {
-                return Err(fail(outcome.describe()));
+            if outcome.code != 0 {
+                self.registration_refusal(hybrid, &outcome)?;
             }
-        } else if !checked.is_already_registered() {
-            return Err(fail(checked.describe()));
+        } else {
+            self.registration_refusal(hybrid, &checked)?;
         }
         hybrid.include_pqc_public_key.store(false, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Explain a refused registration. "Already registered" is accepted only
+    /// when the key on chain is this client's key.
+    fn registration_refusal(
+        &self,
+        hybrid: &HybridConfig,
+        outcome: &TxOutcome,
+    ) -> Result<(), TxError> {
+        let fail = |why: String| TxError::PqcKeyRegistration(why);
+        let pqc = outcome.codespace.is_empty() || outcome.codespace == "pqc";
+        if outcome.is_already_registered() {
+            return match self.rest.get_pqc_account(self.address()) {
+                Ok(acct) => {
+                    let mine = hex::encode(&hybrid.pqc_keypair.public_key);
+                    if !acct.public_key.is_empty() && acct.public_key.to_lowercase() != mine {
+                        Err(fail(format!(
+                            "account {} already has a different post-quantum key on chain, so every hybrid transaction signed with this key would be refused. Sign with the registered key, or replace it with MsgRotatePQCKey (signed hybrid with the registered key)",
+                            self.address()
+                        )))
+                    } else {
+                        Ok(())
+                    }
+                }
+                Err(RestError::Status { status: 404, .. }) => Ok(()),
+                Err(e) => Err(fail(format!(
+                    "could not read the registered post-quantum key: {e}"
+                ))),
+            };
+        }
+        if pqc && outcome.code == PQC_POP_INVALID_CODE {
+            return Err(fail("the chain refused the post-quantum key registration: its proof of possession is missing or does not verify (pqc 231). A missing proof is refused in CheckTx with no fee charged; an invalid proof that reaches a block costs the fee. The registration must carry the key's own signature over its proof bytes for this chain id and account; update the kit and try once more, do not retry in a loop".to_string()));
+        }
+        if pqc && outcome.code == PQC_WEAK_KEY_CODE {
+            return Err(fail("the chain refused the post-quantum key as having no post-quantum structure (pqc 230); generate a new key pair".to_string()));
+        }
+        Err(fail(outcome.describe()))
     }
 
     /// Poll `/cosmos/tx/v1beta1/txs/{hash}` until the transaction is found.
@@ -668,7 +731,7 @@ impl<S: Signer> RdkTxClient<S> {
     ) -> Result<Value, TxError> {
         let version = self.resolve_sign_bytes_version_with(hybrid.sign_bytes, false)?;
         let tx = self.sign_hybrid_any(hybrid, any.clone(), opts, version)?;
-        let resp = self.post_tx(base64_encode(&tx.tx_raw_bytes))?;
+        let resp = self.post_tx(&tx.tx_raw_bytes)?;
         // With `Auto`, a refusal of the hybrid signature can mean the network
         // switched form since it was asked: ask again and re-sign, once.
         if hybrid.sign_bytes != SignBytesMode::Auto
@@ -678,15 +741,67 @@ impl<S: Signer> RdkTxClient<S> {
         }
         let version = self.resolve_sign_bytes_version_with(hybrid.sign_bytes, true)?;
         let tx = self.sign_hybrid_any(hybrid, any, opts, version)?;
-        self.post_tx(base64_encode(&tx.tx_raw_bytes))
+        self.post_tx(&tx.tx_raw_bytes)
     }
 
-    fn post_tx(&self, tx_b64: String) -> Result<Value, TxError> {
-        let body = json!({ "tx_bytes": tx_b64, "mode": "BROADCAST_MODE_SYNC" });
-        let resp = self
+    /// Broadcast signed `TxRaw` bytes. A transport failure (timeout, refused
+    /// connection) or a gateway error (5xx, 408) leaves the outcome unknown:
+    /// the transaction may still be included, so that is a
+    /// [`TxError::Uncertain`] carrying the hash and signed sequence, never a
+    /// plain error a caller might retry blindly.
+    fn post_tx(&self, tx_bytes: &[u8]) -> Result<Value, TxError> {
+        let body = json!({ "tx_bytes": base64_encode(tx_bytes), "mode": "BROADCAST_MODE_SYNC" });
+        match self
             .rest
-            .post_json("/cosmos/tx/v1beta1/txs", body.to_string())?;
-        Ok(resp)
+            .post_json("/cosmos/tx/v1beta1/txs", body.to_string())
+        {
+            Ok(resp) => Ok(resp),
+            Err(e @ RestError::Transport(_)) => Err(self.uncertain(tx_bytes, e.to_string())),
+            Err(e @ RestError::Status { status, .. }) if status >= 500 || status == 408 => {
+                Err(self.uncertain(tx_bytes, e.to_string()))
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn uncertain(&self, tx_bytes: &[u8], cause: String) -> TxError {
+        TxError::Uncertain(super::resend::BroadcastUncertainError {
+            address: self.address().to_string(),
+            tx_hash: super::resend::tx_hash_of(tx_bytes),
+            signed_sequence: Some(self.sequence()),
+            cause,
+        })
+    }
+
+    /// Before resending a transaction whose broadcast outcome was unknown,
+    /// look it up by hash and check whether the sequence it was signed with
+    /// has been used. Resend only on [`super::resend::ResendStatus::SafeToResend`].
+    pub fn check_before_resend(
+        &self,
+        tx_hash: &str,
+        signed_sequence: Option<u64>,
+    ) -> Result<super::resend::ResendCheck, TxError> {
+        let found = match self.rest.get_tx(tx_hash) {
+            Ok(v) => v.get("tx_response").is_some_and(|r| r.is_object()),
+            Err(RestError::Status { status: 404, .. }) => false,
+            Err(RestError::Status { status: 400, .. }) => false,
+            Err(e) => return Err(e.into()),
+        };
+        let current = if found {
+            None
+        } else {
+            match self.rest.get_account_sequence(self.address()) {
+                Ok(s) => s,
+                Err(RestError::Status { status: 404, .. }) => Some(0),
+                Err(e) => return Err(e.into()),
+            }
+        };
+        Ok(super::resend::check_before_resend(
+            tx_hash,
+            found,
+            current,
+            signed_sequence,
+        ))
     }
 
     /// Create a rollup. The client's address is the creator.
@@ -1001,12 +1116,43 @@ impl<S: Signer> RdkTxClient<S> {
                 public_key.len()
             )));
         }
+        if crate::pqckeys::is_weak_ml_kem_public_key(public_key) {
+            return Err(TxError::WouldBeRefused(
+                crate::pqckeys::WEAK_PQC_KEY_MESSAGE.to_string(),
+            ));
+        }
         let input = RegisterKemKeyInput {
             sender: self.address().to_string(),
             algorithm_id: ML_KEM_1024_ALGORITHM_ID,
             public_key: public_key.to_vec(),
         };
         self.broadcast(&input.to_msg(), opts)
+    }
+
+    /// Chain v3.3.0+, based rollups: commit this client's account to `batch`
+    /// before it is submitted, so the batch's reward is paid to it. Send it in
+    /// an earlier block than the batch, then submit the batch with
+    /// `reward_to` set to this client's address.
+    pub fn commit_batch_reward(
+        &self,
+        batch: &SubmitBatchInput,
+        opts: &TxOptions,
+    ) -> Result<Value, TxError> {
+        let msg = super::messages::commit_batch_reward_msg(self.address(), &self.chain_id, batch)
+            .map_err(|e| TxError::Build(e.to_string()))?;
+        self.broadcast(&msg, opts)
+    }
+
+    /// Chain v3.3.0+: claim a finalized based batch's reward for this client's
+    /// account (it must have committed to the batch).
+    pub fn claim_batch_reward(
+        &self,
+        rollup_id: &str,
+        batch_index: u64,
+        opts: &TxOptions,
+    ) -> Result<Value, TxError> {
+        let msg = super::messages::claim_batch_reward_msg(self.address(), rollup_id, batch_index);
+        self.broadcast(&msg, opts)
     }
 
     /// Challenge an optimistic batch with a fraud proof.

@@ -56,6 +56,9 @@ import org.junit.jupiter.api.Test;
 
 /** Chain v3.2.7 and v3.2.8 support, against the vectors in {@code v328.json}. */
 class V328Test {
+    private static final byte[] VALID_KEM =
+            io.github.qorechain.rdk.privpost.Privpost.kemKeypairFromSeed(new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64}).publicKey;
+
 
     static final class Fixture {
         InboxSection inbox;
@@ -454,7 +457,9 @@ class V328Test {
         }
         assertThrows(IllegalArgumentException.class, () -> c.setRollupMembers("r1", many));
         assertThrows(IllegalArgumentException.class, () -> c.registerKemKey(new byte[1567]));
-        assertEquals(2, c.registerKemKey(new byte[1568]).algorithmId);
+        // An all-zero key has the structure the chain refuses (pqc 230): refused before any fee.
+        assertThrows(IllegalArgumentException.class, () -> c.registerKemKey(new byte[1568]));
+        assertEquals(2, c.registerKemKey(VALID_KEM).algorithmId);
 
         CreateRollupInput nft = new CreateRollupInput();
         nft.rollupId = "my-rollup";
@@ -476,7 +481,7 @@ class V328Test {
                 List.<Msg>of(
                         c.postRollupData("r1", new byte[] {1}),
                         c.unbondRollupSubmitter("r1"),
-                        c.registerKemKey(new byte[1568])),
+                        c.registerKemKey(VALID_KEM)),
                 new TxParams());
         assertEquals(1, mock.calls.size());
     }

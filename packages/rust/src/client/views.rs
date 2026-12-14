@@ -74,6 +74,16 @@ pub struct ParamsView {
     pub posted_data_retention_blocks: Option<i64>,
     /// Chain v3.2.8+: bond a qledger-v1 batch submitter must hold, in uqor.
     pub min_submitter_bond: Option<String>,
+    /// Chain v3.3.0+ (effective values; `None` from an older node): the share
+    /// of a based zk rollup's data fees held for the batch prover, in bps.
+    pub prover_reward_bps: Option<i64>,
+    /// Chain v3.3.0+: the share held for the proposer of a based rollup
+    /// without a validity proof, in bps.
+    pub proposer_reward_bps: Option<i64>,
+    /// Chain v3.3.0+: batch rewards switched off.
+    pub batch_rewards_off: Option<bool>,
+    /// Chain v3.3.0+: blocks a reward commitment is held before it is pruned.
+    pub batch_reward_commit_ttl_blocks: Option<i64>,
 }
 
 /// A rollup's configuration and status.
@@ -132,6 +142,9 @@ pub struct RollupView {
     /// Chain v3.2.8+: uqor deposited into a qledger-v1 rollup and not
     /// withdrawn. `"0"` from an older node.
     pub deposit_pool: String,
+    /// Chain v3.3.0+: uqor held for batch rewards and not yet paid. `"0"` from
+    /// an older node.
+    pub batch_reward_pool: String,
 }
 
 /// A settlement batch.
@@ -181,6 +194,12 @@ pub struct BatchView {
     /// tree root with it modulo r ([`crate::zk::withdrawals_root_matches`]),
     /// not byte for byte.
     pub withdrawals_root_reduced: bool,
+    /// Chain v3.3.0+, based rollups: uqor this batch's reward claims.
+    pub reward_claim: String,
+    /// Chain v3.3.0+: uqor paid out for this batch's reward.
+    pub reward_paid: String,
+    /// Chain v3.3.0+: who the reward is paid to (`""` while unclaimed).
+    pub reward_to: String,
 }
 
 /// A rollup's inbox (chain v3.2.8+). Hash fields are as the node serves them.
@@ -379,6 +398,20 @@ pub fn map_params_view(raw: &Value) -> ParamsView {
         ),
         min_submitter_bond: present(pick(raw, &["min_submitter_bond", "minSubmitterBond"]))
             .map(|v| str_of(Some(v), "")),
+        prover_reward_bps: opt_num(raw, &["prover_reward_bps", "proverRewardBps"]),
+        proposer_reward_bps: opt_num(raw, &["proposer_reward_bps", "proposerRewardBps"]),
+        batch_rewards_off: match present(pick(raw, &["batch_rewards_off", "batchRewardsOff"])) {
+            Some(Value::Bool(b)) => Some(*b),
+            Some(Value::String(s)) => Some(s == "true"),
+            _ => None,
+        },
+        batch_reward_commit_ttl_blocks: opt_num(
+            raw,
+            &[
+                "batch_reward_commit_ttl_blocks",
+                "batchRewardCommitTtlBlocks",
+            ],
+        ),
     }
 }
 
@@ -469,6 +502,7 @@ pub fn map_rollup_view(raw: &Value) -> RollupView {
             .unwrap_or_default(),
         members_epoch: num_of(pick(raw, &["members_epoch", "membersEpoch"]), 0),
         deposit_pool: str_of(pick(raw, &["deposit_pool", "depositPool"]), "0"),
+        batch_reward_pool: str_of(pick(raw, &["batch_reward_pool", "batchRewardPool"]), "0"),
     }
 }
 
@@ -504,5 +538,8 @@ pub fn map_batch_view(raw: &Value) -> BatchView {
             raw,
             &["withdrawals_root_reduced", "withdrawalsRootReduced"],
         ) == Some(&Value::Bool(true)),
+        reward_claim: str_of(pick(raw, &["reward_claim", "rewardClaim"]), "0"),
+        reward_paid: str_of(pick(raw, &["reward_paid", "rewardPaid"]), "0"),
+        reward_to: str_of(pick(raw, &["reward_to", "rewardTo"]), ""),
     }
 }

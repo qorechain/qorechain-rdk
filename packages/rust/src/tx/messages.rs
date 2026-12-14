@@ -6,11 +6,11 @@ use cosmrs::Any;
 use crate::config::vm_type_wire_value;
 
 use super::codecs::{
-    MsgBondRollupSubmitter, MsgChallengeBatch, MsgCreateRollup, MsgDepositToRollup,
-    MsgExecuteWithdrawal, MsgPauseRollup, MsgPostRollupData, MsgRegisterKemKey,
-    MsgResolveChallenge, MsgResumeRollup, MsgSetRollupMembers, MsgSetRollupSequencing,
-    MsgSetVerificationKey, MsgStopRollup, MsgSubmitBatch, MsgUnbondRollupSubmitter,
-    MsgUpdateVerificationKey, RdkMsg,
+    MsgBondRollupSubmitter, MsgChallengeBatch, MsgClaimBatchReward, MsgCommitBatchReward,
+    MsgCreateRollup, MsgDepositToRollup, MsgExecuteWithdrawal, MsgPauseRollup, MsgPostRollupData,
+    MsgRegisterKemKey, MsgResolveChallenge, MsgResumeRollup, MsgSetRollupMembers,
+    MsgSetRollupSequencing, MsgSetVerificationKey, MsgStopRollup, MsgSubmitBatch,
+    MsgUnbondRollupSubmitter, MsgUpdateVerificationKey, RdkMsg,
 };
 
 /// Wrap a typed `rdk` message as a `cosmrs::Any` with its type URL.
@@ -97,6 +97,15 @@ pub struct SubmitBatchInput {
     /// commitment ([`crate::inbox::inbox_range_hash`], or
     /// `RestClient::get_inbox(rollup_id, inbox_end)`). Zero otherwise.
     pub inbox_end: u64,
+    /// The rollup creator's ML-DSA-87 anchor signature (empty when the batch
+    /// is not anchored).
+    pub anchor_signature: Vec<u8>,
+    /// The validator set hash the anchor signs over.
+    pub validator_set_hash: Vec<u8>,
+    /// Chain v3.3.0+, based rollups: who the batch's reward is paid to. The
+    /// account must have committed to this exact batch in an earlier block
+    /// ([`commit_batch_reward_msg`]).
+    pub reward_to: String,
 }
 
 impl SubmitBatchInput {
@@ -113,7 +122,41 @@ impl SubmitBatchInput {
             proof: self.proof.clone(),
             withdrawals_root: self.withdrawals_root.clone(),
             inbox_end: self.inbox_end,
+            anchor_signature: self.anchor_signature.clone(),
+            validator_set_hash: self.validator_set_hash.clone(),
+            reward_to: self.reward_to.clone(),
         }
+    }
+}
+
+/// Chain v3.3.0+: commit `committer` to a based batch before submitting it,
+/// so its reward is paid to `committer`. Send it in an earlier block than the
+/// batch, then submit with `reward_to = committer`.
+pub fn commit_batch_reward_msg(
+    committer: &str,
+    chain_id: &str,
+    batch: &SubmitBatchInput,
+) -> Result<MsgCommitBatchReward, crate::rewards::RewardError> {
+    let commitment = crate::rewards::batch_reward_commitment(chain_id, &batch.to_msg(), committer)?;
+    Ok(MsgCommitBatchReward {
+        committer: committer.to_string(),
+        rollup_id: batch.rollup_id.clone(),
+        batch_index: batch.batch_index,
+        commitment: commitment.to_vec(),
+    })
+}
+
+/// Chain v3.3.0+: claim a finalized based batch's reward for the account that
+/// committed to it, when the submission did not name it.
+pub fn claim_batch_reward_msg(
+    claimer: &str,
+    rollup_id: &str,
+    batch_index: u64,
+) -> MsgClaimBatchReward {
+    MsgClaimBatchReward {
+        claimer: claimer.to_string(),
+        rollup_id: rollup_id.to_string(),
+        batch_index,
     }
 }
 

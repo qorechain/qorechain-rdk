@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional, Sequence, Union
 
 from ..utils.bytes import to_bytes
+from ..pqckeys import is_weak_ml_kem_public_key
 
 BytesLike = Union[str, bytes, bytearray]
 
@@ -312,6 +313,11 @@ def seal_envelope(
         if len(ek) != ENCAPSULATION_KEY_SIZE:
             raise ValueError(
                 f"privpost: key of {r.member} is {len(ek)} bytes, want {ENCAPSULATION_KEY_SIZE}"
+            )
+        if is_weak_ml_kem_public_key(ek):
+            # Sealing to such a key would protect nothing: refuse rather than post.
+            raise ValueError(
+                f"privpost: the key of {r.member} gives no post-quantum protection; it cannot be sealed to"
             )
         cipher_text, shared_secret = _encapsulate(ek, bytes(rand(32)))
         wrapped = _gcm_seal(

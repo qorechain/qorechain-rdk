@@ -54,6 +54,16 @@ import type { RollupStatus } from "../config/enums";
 import { assertRollupAction } from "../lifecycle/state-machine";
 import { createRdkRegistry } from "./registry";
 import * as msgs from "./messages";
+import { MIN_GAS_PRICE } from "./fees";
+import {
+  BroadcastUncertainError,
+  checkBeforeResend as checkResend,
+  isUncertainBroadcast,
+  txHashOf,
+  type ResendCheck,
+} from "./resend";
+import { assertPqcKeyStructure } from "../pqckeys";
+import { decodeSimulateError, type DecodedSimulateError } from "../errors";
 
 /**
  * The exact bytes a rollup creator signs to anchor a settlement batch (the v2
@@ -178,8 +188,53 @@ export interface HybridSigningOptions {
 }
 
 export interface RdkTxClientConnectOptions extends HybridSigningOptions {
-  /** Gas price for `"auto"` fee estimation, e.g. `"0.15uqor"`. */
+  /**
+   * Gas price for `"auto"` fee estimation, e.g. `"0.15uqor"`. Defaults to the
+   * networks' minimum, `"0.1uqor"`; a lower price is refused here, since the
+   * network would refuse every transaction priced with it.
+   */
   gasPrice?: GasPrice | string;
+}
+
+/**
+ * A refusal at fee simulation carries the chain's text but no code. Decode
+ * it to the rdk/pqc code and a readable message, keeping the original.
+ */
+export class SimulateRefusedError extends Error {
+  readonly code: number;
+  readonly codespace: string;
+  readonly kind: string;
+  readonly hint?: string;
+  readonly rawLog: string;
+  constructor(d: DecodedSimulateError) {
+    super(`${d.message}${d.hint ? ` (${d.hint})` : ""} [${d.codespace} ${d.code}; refused at fee simulation, nothing was sent]`);
+    this.name = "SimulateRefusedError";
+    this.code = d.code;
+    this.codespace = d.codespace;
+    this.kind = d.kind;
+    this.hint = d.hint;
+    this.rawLog = d.raw;
+  }
+}
+
+function simulateRefusal(e: unknown): unknown {
+  const text = e instanceof Error ? e.message : String(e);
+  const d = decodeSimulateError(text);
+  if (d.code === 0) return e;
+  const err = new SimulateRefusedError(d);
+  (err as { cause?: unknown }).cause = e;
+  return err;
+}
+
+function gasPriceFrom(price: GasPrice | string | undefined): GasPrice {
+  const p = typeof price === "string" ? GasPrice.fromString(price) : price ?? GasPrice.fromString(MIN_GAS_PRICE);
+  const floor = GasPrice.fromString(MIN_GAS_PRICE);
+  if (p.denom === "uqor" && p.amount.isLessThan(floor.amount)) {
+    throw new Error(
+      `gas price ${p.amount.toString()}uqor is below the networks' minimum of ${MIN_GAS_PRICE}; every transaction would be refused (code 13)`,
+    );
+  }
+  return p;
 }
 
 export interface TxOptions {
@@ -241,6 +296,10 @@ const PQC_REGISTRATION_TYPES = new Set([
 ]);
 /** The pqc codespace's "key already registered" refusal. */
 const PQC_ALREADY_REGISTERED_CODE = 7;
+/** The pqc codespace's "proof of possession does not verify" refusal (chain v3.3.0). */
+const PQC_POP_INVALID_CODE = 231;
+/** The pqc codespace's weak-key refusal (chain v3.3.0). */
+const PQC_WEAK_KEY_CODE = 230;
 
 /** The rdk registry plus the `x/pqc` key messages. */
 function registryWithPqc() {
@@ -258,8 +317,8 @@ export class RdkTxClient {
       Partial<HybridTxCapable>,
     /** The signing/operator address used as the message signer. */
     readonly address: string,
-    private readonly hybrid?: HybridConfig,
-    private readonly gasPrice?: GasPrice,
+    private readonly hybrid: HybridConfig | undefined,
+    private readonly gasPrice: GasPrice,
   ) {}
 
   /** Whether this client signs hybrid (post-quantum) transactions. */
@@ -275,7 +334,11 @@ export class RdkTxClient {
     if (typeof this.client.simulate !== "function") {
       throw new Error("the underlying client does not support simulation");
     }
-    return this.client.simulate(this.address, messages, memo);
+    try {
+      return await this.client.simulate(this.address, messages, memo);
+    } catch (e) {
+      throw simulateRefusal(e);
+    }
   }
 
   /** Connect a signing client at a consensus RPC endpoint with the `rdk` registry. */
@@ -284,10 +347,7 @@ export class RdkTxClient {
     signer: OfflineSigner,
     options: RdkTxClientConnectOptions = {},
   ): Promise<RdkTxClient> {
-    const gasPrice =
-      typeof options.gasPrice === "string"
-        ? GasPrice.fromString(options.gasPrice)
-        : options.gasPrice;
+    const gasPrice = gasPriceFrom(options.gasPrice);
     // Validate the signer before opening a connection, so a misconfigured
     // hybrid setup fails fast with a clear message.
     const hybrid = hybridConfigFrom(signer, options);
@@ -314,10 +374,7 @@ export class RdkTxClient {
     address: string,
     options: RdkTxClientConnectOptions & { signer?: OfflineSigner } = {},
   ): RdkTxClient {
-    const gasPrice =
-      typeof options.gasPrice === "string"
-        ? GasPrice.fromString(options.gasPrice)
-        : options.gasPrice;
+    const gasPrice = gasPriceFrom(options.gasPrice);
     let hybrid: HybridConfig | undefined;
     if (options.pqcKeypair) {
       if (!options.signer) {
@@ -339,13 +396,6 @@ export class RdkTxClient {
     memo: string | undefined,
   ): Promise<StdFee> {
     if (typeof fee === "object") return fee;
-    if (!this.gasPrice) {
-      throw new Error(
-        "hybrid signing needs an explicit fee: pass `fee` as an StdFee in the transaction " +
-          'options, or set `gasPrice` on connect (e.g. "0.15uqor") so a gas limit or "auto" ' +
-          "can be priced.",
-      );
-    }
     if (typeof fee === "number") return calculateFee(fee, this.gasPrice);
     const gas = await this.simulate(messages, memo);
     // The simulation runs the classical transaction; a hybrid one also carries
@@ -380,6 +430,8 @@ export class RdkTxClient {
     // without a registered key may send only a registration. Register it in a
     // transaction of its own first, then send `messages`.
     if (hybrid.includePqcPublicKey && !messages.every((m) => PQC_REGISTRATION_TYPES.has(m.typeUrl))) {
+      // The chain refuses a key without post-quantum structure (pqc 230): catch it before the fee.
+      assertPqcKeyStructure(hybrid.pqcKeypair.publicKey, "ml-dsa", "signing key");
       const reg = buildRegisterPqcKeyMsg(this.address, {
         pqcKeypair: hybrid.pqcKeypair,
         keyType: "hybrid",
@@ -390,9 +442,34 @@ export class RdkTxClient {
           keypair: hybrid.pqcKeypair,
         }),
       });
-      const res = await this.broadcastHybrid(hybrid, [reg], { fee: { amount: [{ denom: "uqor", amount: "90000" }], gas: "600000" } });
-      if (res.code !== 0 && res.code !== PQC_ALREADY_REGISTERED_CODE) {
-        throw new Error(`registering this account's post-quantum key failed (code ${res.code}): ${res.rawLog ?? ""}`);
+      let code = 0;
+      let rawLog = "";
+      let codespace = "";
+      try {
+        const res = await this.broadcastHybrid(hybrid, [reg], { fee: { amount: [{ denom: "uqor", amount: "90000" }], gas: "600000" } });
+        code = res.code;
+        rawLog = res.rawLog ?? "";
+      } catch (e) {
+        const err = e as { code?: number; codespace?: string; rawLog?: string; message?: string };
+        if (typeof err.code !== "number" || err.code === 0) throw e;
+        code = err.code;
+        codespace = err.codespace ?? "";
+        rawLog = err.rawLog ?? err.message ?? "";
+      }
+      if (code === PQC_ALREADY_REGISTERED_CODE && (codespace === "" || codespace === "pqc")) {
+        // Someone (this kit in an earlier run, or another tool) registered a key
+        // already. That is fine only when it is this key.
+        await this.assertRegisteredKeyIs(hybrid);
+      } else if (code === PQC_POP_INVALID_CODE && (codespace === "" || codespace === "pqc")) {
+        throw new Error(
+          "the chain refused the post-quantum key registration: its proof of possession is missing or does not verify (pqc 231). " +
+            "A missing proof is refused in CheckTx with no fee charged; an invalid proof that reaches a block costs the fee. The registration must carry the key's own signature over its proof bytes for this " +
+            "chain id and account; update the kit and try once more, do not retry in a loop.",
+        );
+      } else if (code === PQC_WEAK_KEY_CODE && (codespace === "" || codespace === "pqc")) {
+        throw new Error("the chain refused the post-quantum key as having no post-quantum structure (pqc 230); generate a new key pair");
+      } else if (code !== 0) {
+        throw new Error(`registering this account's post-quantum key failed (code ${code}${codespace ? `, ${codespace}` : ""}): ${rawLog}`);
       }
       hybrid.includePqcPublicKey = false;
     }
@@ -400,7 +477,9 @@ export class RdkTxClient {
     const fee = await this.resolveFee(messages, opts.fee ?? "auto", opts.memo);
     const { accountNumber, sequence } = await transport.getSequence(this.address);
 
-    const result = await signAndBroadcastHybrid({
+    let result: Awaited<ReturnType<typeof signAndBroadcastHybrid>>;
+    try {
+      result = await signAndBroadcastHybrid({
       registry: registryWithPqc(),
       signer: hybrid.signer,
       pqcKeypair: hybrid.pqcKeypair,
@@ -415,6 +494,14 @@ export class RdkTxClient {
       rest: hybrid.rest,
       transport: transport as HybridTxCapable,
     });
+    } catch (e) {
+      // A timeout or a node that stopped answering (a halt): the transaction may
+      // still land. Never let a caller resend blindly at the next sequence.
+      if (isUncertainBroadcast(e)) {
+        throw new BroadcastUncertainError({ address: this.address, txHash: txHashOf(e), signedSequence: BigInt(sequence), cause: e });
+      }
+      throw e;
+    }
 
     return {
       code: result.code,
@@ -431,11 +518,75 @@ export class RdkTxClient {
     };
   }
 
-  private broadcast(messages: EncodeObject[], opts: TxOptions = {}): Promise<DeliverTxResponse> {
+  private async broadcast(messages: EncodeObject[], opts: TxOptions = {}): Promise<DeliverTxResponse> {
     if (this.hybrid) {
       return this.broadcastHybrid(this.hybrid, messages, opts);
     }
-    return this.client.signAndBroadcast(this.address, messages, opts.fee ?? "auto", opts.memo ?? "");
+    const transport = this.client as Partial<HybridTxCapable>;
+    let signedSequence: bigint | undefined;
+    if (typeof transport.getSequence === "function") {
+      try {
+        signedSequence = BigInt((await transport.getSequence(this.address)).sequence);
+      } catch {
+        signedSequence = undefined;
+      }
+    }
+    try {
+      return await this.client.signAndBroadcast(this.address, messages, opts.fee ?? "auto", opts.memo ?? "");
+    } catch (e) {
+      if (isUncertainBroadcast(e)) {
+        throw new BroadcastUncertainError({ address: this.address, txHash: txHashOf(e), signedSequence, cause: e });
+      }
+      throw e;
+    }
+  }
+
+  /**
+   * Before sending again a transaction whose outcome is unknown (a
+   * {@link BroadcastUncertainError}: a timeout, or a node that stopped
+   * answering during a halt), ask whether it landed: by its hash first, then by
+   * whether the account's sequence moved past the one it was signed at. Resend
+   * only on `safe_to_resend`.
+   */
+  async checkBeforeResend(
+    tx: BroadcastUncertainError | { txHash?: string; signedSequence?: bigint | number },
+  ): Promise<ResendCheck> {
+    const transport = this.client as Partial<HybridTxCapable> & {
+      getTx?: (id: string) => Promise<{ code: number; height: number; rawLog?: string } | null>;
+    };
+    return checkResend(
+      {
+        findTx: async (hash) => {
+          if (typeof transport.getTx !== "function") return null;
+          const t = await transport.getTx(hash);
+          return t ? { code: t.code, height: t.height, rawLog: t.rawLog } : null;
+        },
+        currentSequence: async (address) => {
+          if (typeof transport.getSequence !== "function") throw new Error("the underlying client cannot read the account sequence");
+          return BigInt((await transport.getSequence(address)).sequence);
+        },
+      },
+      { address: this.address, txHash: tx.txHash, signedSequence: tx.signedSequence },
+    );
+  }
+
+  /** After "already registered": the key on chain must be this client's key. */
+  private async assertRegisteredKeyIs(hybrid: HybridConfig): Promise<void> {
+    if (!hybrid.rest) return;
+    let onChain = "";
+    try {
+      onChain = (await new RestClient(hybrid.rest).getPqcAccount(this.address)).publicKey.toLowerCase();
+    } catch (e) {
+      if (!isRestNotFound(e)) throw e;
+    }
+    const mine = bytesToHex(hybrid.pqcKeypair.publicKey).toLowerCase();
+    if (onChain !== "" && onChain !== mine) {
+      throw new Error(
+        `account ${this.address} already has a different post-quantum key on chain, so every hybrid transaction ` +
+          "signed with this key would be refused. Sign with the registered key, or replace it with MsgRotatePQCKey " +
+          "(signed hybrid with the registered key).",
+      );
+    }
   }
 
   /**
@@ -698,6 +849,26 @@ export class RdkTxClient {
   postRollupData(input: { rollupId: string; data: string | Uint8Array }, opts?: TxOptions): Promise<DeliverTxResponse> {
     if (toBytes(input.data).length === 0) return Promise.reject(new Error("data cannot be empty"));
     return this.broadcast([msgs.postRollupDataMsg({ poster: this.address, ...input })], opts);
+  }
+
+  /**
+   * Chain v3.3.0+, based rollups: commit this client's account to `batch`
+   * before it is submitted, so the batch's reward is paid to it. Send it in an
+   * earlier block than the batch, then submit the batch with `rewardTo` set to
+   * this client's address. `chainId` defaults to the connected chain's id.
+   */
+  async commitBatchReward(
+    input: { batch: msgs.SubmitBatchInput; chainId?: string },
+    opts?: TxOptions,
+  ): Promise<DeliverTxResponse> {
+    const chainId = input.chainId ?? (await (this.client as Partial<HybridTxCapable>).getChainId?.());
+    if (!chainId) throw new Error("commitBatchReward needs the chain id (pass chainId)");
+    return this.broadcast([msgs.commitBatchRewardMsg({ committer: this.address, chainId, batch: input.batch })], opts);
+  }
+
+  /** Chain v3.3.0+: claim a finalized based batch's reward for this client's account. */
+  claimBatchReward(input: { rollupId: string; batchIndex: number | bigint | string }, opts?: TxOptions): Promise<DeliverTxResponse> {
+    return this.broadcast([msgs.claimBatchRewardMsg({ claimer: this.address, ...input })], opts);
   }
 
   /**

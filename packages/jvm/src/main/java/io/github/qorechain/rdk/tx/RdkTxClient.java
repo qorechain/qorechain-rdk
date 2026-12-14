@@ -153,7 +153,7 @@ public final class RdkTxClient {
         if (hybrid != null) {
             return signHybrid(messages, p).txRawBytes;
         }
-        return Tx.signTx(account, messages, p.memo, p.fee, p.sequence, chainId, p.accountNumber);
+        return Tx.signTx(account, messages, p.memo, Fees.orMinimum(p.fee), p.sequence, chainId, p.accountNumber);
     }
 
     /**
@@ -188,7 +188,7 @@ public final class RdkTxClient {
         o.secp256k1PrivateKey = account.privateKey;
         o.secp256k1PublicKey = account.publicKey;
         o.pqcKeypair = hybrid.pqcKeypair;
-        o.fee = SdkMessages.fee(p.fee);
+        o.fee = SdkMessages.fee(Fees.orMinimum(p.fee));
         o.memo = p.memo == null ? "" : p.memo;
         o.chainId = chainId;
         o.accountNumber = p.accountNumber;
@@ -233,7 +233,55 @@ public final class RdkTxClient {
         if (hybrid != null && hybrid.includePqcPublicKey && !SdkMessages.isRegistrationOnly(messages)) {
             p = registerPqcKey(p);
         }
-        return rest.broadcastTxBytes(sign(messages, p));
+        return broadcastSigned(sign(messages, p), p.sequence);
+    }
+
+    /**
+     * Broadcast signed TxRaw bytes. A transport failure (timeout, refused connection) or a gateway
+     * error (5xx, 408) leaves the outcome unknown: the transaction may still be included. That
+     * throws {@link Resend.BroadcastUncertainException} carrying the hash and signed sequence,
+     * never a plain error a caller might retry blindly.
+     */
+    private Map<String, Object> broadcastSigned(byte[] txBytes, long sequence) {
+        try {
+            return rest.broadcastTxBytes(txBytes);
+        } catch (RestClient.RestStatusException e) {
+            if (e.statusCode < 500 && e.statusCode != 408) {
+                throw e;
+            }
+            throw new Resend.BroadcastUncertainException(account.address, Resend.txHashOf(txBytes), sequence, e);
+        } catch (RuntimeException e) {
+            throw new Resend.BroadcastUncertainException(account.address, Resend.txHashOf(txBytes), sequence, e);
+        }
+    }
+
+    /**
+     * Before resending a transaction whose broadcast outcome was unknown, look it up by hash and
+     * check whether the sequence it was signed with has been used. Resend only on {@link
+     * Resend.Status#SAFE_TO_RESEND}.
+     */
+    public Resend.Check checkBeforeResend(String txHash, Long signedSequence) {
+        boolean found;
+        try {
+            found = !txResponse(rest.getTx(txHash)).isEmpty();
+        } catch (RestClient.RestStatusException e) {
+            if (e.statusCode != 404 && e.statusCode != 400) {
+                throw e;
+            }
+            found = false;
+        }
+        Long current = null;
+        if (!found) {
+            try {
+                current = rest.getAccountSequence(account.address);
+            } catch (RestClient.RestStatusException e) {
+                if (e.statusCode != 404) {
+                    throw e;
+                }
+                current = 0L;
+            }
+        }
+        return Resend.decide(txHash, found, current, signedSequence);
     }
 
     /** The fixed fee of the key registration transaction. */
@@ -241,6 +289,10 @@ public final class RdkTxClient {
     static final String REGISTRATION_FEE_UQOR = "90000";
     /** The pqc codespace's "key already registered" refusal. */
     static final int PQC_ALREADY_REGISTERED_CODE = 7;
+    /** The pqc codespace's weak-key refusal (chain v3.3.0). */
+    public static final int PQC_WEAK_KEY_CODE = 230;
+    /** The pqc codespace's "proof of possession does not verify" (chain v3.3.0). */
+    public static final int PQC_POP_INVALID_CODE = 231;
     private static final long REGISTRATION_POLL_INTERVAL_MS = 1_000;
     private static final long REGISTRATION_TIMEOUT_MS = 90_000;
 
@@ -251,16 +303,21 @@ public final class RdkTxClient {
      * transaction: the sequence moves on by one when the registration took it.
      */
     private TxParams registerPqcKey(TxParams p) {
+        if (io.github.qorechain.rdk.pqckeys.PqcKeys.isWeakMlDsaPublicKey(hybrid.pqcKeypair.publicKey)) {
+            throw new IllegalStateException("registering this account's post-quantum key failed: "
+                    + io.github.qorechain.rdk.pqckeys.PqcKeys.WEAK_KEY_MESSAGE);
+        }
         Msg reg = SdkMessages.registerPqcKeyV2(account.address, hybrid.pqcKeypair, chainId);
         TxParams rp = new TxParams();
         rp.accountNumber = p.accountNumber;
         rp.sequence = p.sequence;
         rp.fee = new Tx.Fee(List.of(new Tx.Coin("uqor", REGISTRATION_FEE_UQOR)), REGISTRATION_GAS);
         rp.memo = "";
-        Map<String, Object> checked = txResponse(rest.broadcastTxBytes(sign(List.of(reg), rp)));
+        Map<String, Object> checked = txResponse(broadcastSigned(sign(List.of(reg), rp), rp.sequence));
         long code = asLong(checked.get("code"));
         if (isAlreadyRegistered(checked)) {
             // Refused before execution: the sequence was not used.
+            assertRegisteredKeyIsMine();
             hybrid.includePqcPublicKey = false;
             return p;
         }
@@ -268,7 +325,9 @@ public final class RdkTxClient {
             throw registrationFailed(checked);
         }
         Map<String, Object> delivered = awaitTx(String.valueOf(checked.get("txhash")));
-        if (asLong(delivered.get("code")) != 0 && !isAlreadyRegistered(delivered)) {
+        if (isAlreadyRegistered(delivered)) {
+            assertRegisteredKeyIsMine();
+        } else if (asLong(delivered.get("code")) != 0) {
             throw registrationFailed(delivered);
         }
         hybrid.includePqcPublicKey = false;
@@ -312,7 +371,41 @@ public final class RdkTxClient {
         return pqcSpace && asLong(res.get("code")) == PQC_ALREADY_REGISTERED_CODE;
     }
 
+    /** After "already registered": the key on chain must be this client's key (a 404 reads as fine). */
+    private void assertRegisteredKeyIsMine() {
+        io.github.qorechain.rdk.client.Views.PqcAccountView acct;
+        try {
+            acct = rest.getPqcAccount(account.address);
+        } catch (RestClient.RestStatusException e) {
+            if (e.statusCode == 404) {
+                return;
+            }
+            throw new IllegalStateException("could not read the registered post-quantum key: " + e.getMessage(), e);
+        }
+        String mine = java.util.HexFormat.of().formatHex(hybrid.pqcKeypair.publicKey);
+        if (acct.publicKey != null && !acct.publicKey.isEmpty() && !acct.publicKey.equalsIgnoreCase(mine)) {
+            throw new IllegalStateException("account " + account.address
+                    + " already has a different post-quantum key on chain, so every hybrid transaction signed with this key"
+                    + " would be refused. Sign with the registered key, or replace it with MsgRotatePQCKey (signed hybrid"
+                    + " with the registered key)");
+        }
+    }
+
     private static IllegalStateException registrationFailed(Map<String, Object> res) {
+        Object cs = res.get("codespace");
+        boolean pqc = cs == null || "".equals(cs) || "pqc".equals(cs);
+        long code = asLong(res.get("code"));
+        if (pqc && code == PQC_POP_INVALID_CODE) {
+            return new IllegalStateException("the chain refused the post-quantum key registration: its proof of possession"
+                    + " is missing or does not verify (pqc 231). A missing proof is refused in CheckTx with no fee charged;"
+                    + " an invalid proof that reaches a block costs the fee. The registration must carry the key's own signature"
+                    + " over its proof bytes for this chain id and account; update the kit and try once more, do not retry"
+                    + " in a loop");
+        }
+        if (pqc && code == PQC_WEAK_KEY_CODE) {
+            return new IllegalStateException("the chain refused the post-quantum key as having no post-quantum structure"
+                    + " (pqc 230); generate a new key pair");
+        }
         Object log = res.get("raw_log");
         return new IllegalStateException(
                 "registering this account's post-quantum key failed (code " + asLong(res.get("code")) + "): "
@@ -350,7 +443,26 @@ public final class RdkTxClient {
         if (rest == null) {
             throw new IllegalStateException("no REST client configured for simulation");
         }
-        return rest.simulateTxBytes(sign(messages, p));
+        try {
+            return rest.simulateTxBytes(sign(messages, p));
+        } catch (RestClient.RestStatusException e) {
+            // A refused simulation carries the chain's error text: name the code it is.
+            String text = e.body == null ? "" : e.body;
+            try {
+                Object m = JSON.readValue(text, Map.class).get("message");
+                if (m != null) {
+                    text = String.valueOf(m);
+                }
+            } catch (Exception notJson) {
+                // keep the raw body
+            }
+            io.github.qorechain.rdk.errors.RdkErrors.DecodedSimulateError d =
+                    io.github.qorechain.rdk.errors.RdkErrors.decodeSimulateError(text);
+            if (!"unknown".equals(d.kind)) {
+                throw d;
+            }
+            throw e;
+        }
     }
 
     // --- message builders that fill in the signer from the client's address ---
@@ -583,6 +695,20 @@ public final class RdkTxClient {
             throw new IllegalArgumentException("an ML-KEM-1024 key is 1568 bytes, got " + n);
         }
         return Messages.registerKemKeyMsg(account.address, publicKey);
+    }
+
+    /**
+     * Chain v3.3.0+, based rollups: commit this client's account to {@code batch} before it is
+     * submitted, so the batch's reward is paid to it. Send it in an earlier block than the batch,
+     * then submit the batch with {@code rewardTo} set to this client's address.
+     */
+    public Messages.MsgCommitBatchReward commitBatchReward(SubmitBatchInput batch) {
+        return Messages.commitBatchRewardMsg(account.address, chainId, batch);
+    }
+
+    /** Chain v3.3.0+: claim a finalized based batch's reward for this client's account. */
+    public Messages.MsgClaimBatchReward claimBatchReward(String rollupId, long batchIndex) {
+        return Messages.claimBatchRewardMsg(account.address, rollupId, batchIndex);
     }
 
     /** Build a {@code MsgExecuteWithdrawal} with this client's address as submitter. */

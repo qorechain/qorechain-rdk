@@ -92,6 +92,23 @@ also pass a `pqcKeypair` so the client signs hybrid:
 `await rdk.connectTx(signer, { gasPrice: "0.15uqor", pqcKeypair })`. See
 [Keys & funding](guides/keys-and-funding.md).
 
+## The key registration is refused (pqc 231, 230 or 7)
+
+The first transaction of a new account registers its post-quantum key, with a
+proof of possession: the key's own signature over this chain id and account.
+The kit adds it for you.
+
+- **pqc 231, proof of possession missing or invalid.** A missing proof is
+  refused in CheckTx with no fee charged; an invalid proof that reaches a
+  block costs the fee. Update the kit and send the registration once more; do
+  not retry in a loop.
+- **pqc 230, the key is refused.** The chain does not accept this public key.
+  Derive the key again from your mnemonic with the kit, or generate a new key
+  pair. The kit refuses an all-zero key locally, so no fee is spent on one.
+- **pqc 7, already registered.** Accepted when the key on chain is your own
+  key. If another key is registered for the account, rotate it with
+  `MsgRotatePQCKey`.
+
 ## "Balance too low" / "Balance covers stake + fees" fails in `doctor`
 
 The operator account does not hold enough to commit the stake plus a fee buffer.

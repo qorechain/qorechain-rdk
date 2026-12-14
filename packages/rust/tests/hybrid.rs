@@ -860,7 +860,13 @@ fn already_registered_is_accepted() {
     assert_eq!(resp["tx_response"]["code"], 0);
     let posts = posted_txs(&routes);
     assert_eq!(posts.len(), 2);
-    assert_eq!(routes.requests().len(), 2, "no inclusion poll");
+    // Besides the two broadcasts, only the registered key is read (to check
+    // it is this client's key); no inclusion poll.
+    let reqs = routes.requests();
+    assert_eq!(reqs.len(), 3, "no inclusion poll");
+    assert!(reqs
+        .iter()
+        .any(|r| format!("{r:?}").contains("/qorechain/pqc/v1/account/")));
     assert_eq!(posts[1], expected_tx(&v, v.sequence));
     assert_eq!(tx.sequence(), v.sequence);
     assert!(!tx.will_register_pqc_key());

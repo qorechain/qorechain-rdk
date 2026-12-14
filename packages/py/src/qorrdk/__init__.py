@@ -13,7 +13,7 @@ account derivation) works fully offline.
 
 from __future__ import annotations
 
-__version__ = "0.9.1"
+__version__ = "0.10.0"
 
 # Constants.
 from .constants import (  # noqa: E402
@@ -167,6 +167,9 @@ from .events import (  # noqa: E402
     RawEvent,
     decode_rdk_events,
     find_rdk_event,
+    RollupCreationBurn,
+    parse_rollup_creation_burns,
+    find_rollup_creation_burn,
 )
 
 # Transactions.
@@ -204,6 +207,15 @@ from .tx import (  # noqa: E402
     set_rollup_members_msg,
     ML_KEM_1024_ALGORITHM_ID,
     register_kem_key_msg,
+    commit_batch_reward_msg,
+    claim_batch_reward_msg,
+    SimulateRefusedError,
+    DEFAULT_GAS_LIMIT,
+    MIN_GAS_PRICE,
+    minimum_fee_amount,
+    BroadcastUncertainError,
+    ResendCheck,
+    check_before_resend,
 )
 
 # Accounts & signing.
@@ -338,7 +350,35 @@ from .privpost import (  # noqa: E402
     parse_envelope,
     seal_envelope,
 )
-from .errors import RDK_ERRORS, DecodedRdkTxError, decode_rdk_tx_error  # noqa: E402
+from .errors import (  # noqa: E402
+    CHAIN_ERROR_TEXT,
+    PQC_ERRORS,
+    RDK_ERRORS,
+    DecodedRdkTxError,
+    DecodedSimulateError,
+    decode_rdk_tx_error,
+    decode_simulate_error,
+)
+from .pqckeys import (  # noqa: E402
+    assert_pqc_key_structure,
+    is_weak_ml_dsa_public_key,
+    is_weak_ml_kem_public_key,
+)
+from .rewards import (  # noqa: E402
+    DEFAULT_POSTED_DATA_FEE_PER_BYTE,
+    DEFAULT_PROPOSER_REWARD_BPS,
+    DEFAULT_PROVER_REWARD_BPS,
+    MAX_BATCH_REWARD_BPS,
+    MAX_BATCH_REWARD_COMMIT_AHEAD,
+    MIN_BILLABLE_POST_BYTES,
+    BatchContent,
+    batch_content_hash,
+    batch_reward_bps,
+    batch_reward_commitment,
+    batch_reward_share,
+    expected_batch_reward,
+    posted_data_fee,
+)
 # Chain v3.2.8: the qledger-v1 execution model and batch admission rules.
 from .qledger import (  # noqa: E402
     QLEDGER_CHECKPOINT_INTERVAL,
@@ -771,4 +811,36 @@ __all__ = [
     "plan_qledger_batch",
     "qledger_accumulate",
     "qledger_batch_errors",
+    "RollupCreationBurn",
+    "parse_rollup_creation_burns",
+    "find_rollup_creation_burn",
+    "commit_batch_reward_msg",
+    "claim_batch_reward_msg",
+    "SimulateRefusedError",
+    "DEFAULT_GAS_LIMIT",
+    "MIN_GAS_PRICE",
+    "minimum_fee_amount",
+    "BroadcastUncertainError",
+    "ResendCheck",
+    "check_before_resend",
+    "CHAIN_ERROR_TEXT",
+    "PQC_ERRORS",
+    "DecodedSimulateError",
+    "decode_simulate_error",
+    "assert_pqc_key_structure",
+    "is_weak_ml_dsa_public_key",
+    "is_weak_ml_kem_public_key",
+    "DEFAULT_POSTED_DATA_FEE_PER_BYTE",
+    "DEFAULT_PROPOSER_REWARD_BPS",
+    "DEFAULT_PROVER_REWARD_BPS",
+    "MAX_BATCH_REWARD_BPS",
+    "MAX_BATCH_REWARD_COMMIT_AHEAD",
+    "MIN_BILLABLE_POST_BYTES",
+    "BatchContent",
+    "batch_content_hash",
+    "batch_reward_bps",
+    "batch_reward_commitment",
+    "batch_reward_share",
+    "expected_batch_reward",
+    "posted_data_fee",
 ]

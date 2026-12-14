@@ -373,6 +373,10 @@ public final class Privpost {
                 throw new IllegalArgumentException(
                         "privpost: key of " + r.member + " is " + ekLen + " bytes, want " + ENCAPSULATION_KEY_SIZE);
             }
+            if (io.github.qorechain.rdk.pqckeys.PqcKeys.isWeakMlKemPublicKey(ek)) {
+                throw new IllegalArgumentException("privpost: key of " + r.member + ": "
+                        + io.github.qorechain.rdk.pqckeys.PqcKeys.WEAK_KEY_MESSAGE);
+            }
             byte[] seed = random.apply(32);
             SecretWithEncapsulation enc =
                     MLKEMGenerator.internalGenerateEncapsulated(

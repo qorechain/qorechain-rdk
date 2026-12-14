@@ -26,6 +26,17 @@ public final class Views {
         public Long postedDataRetentionBlocks;
         /** Bond a qledger-v1 batch submitter must hold, in uqor (v3.2.8+), or {@code null}. */
         public String minSubmitterBond;
+        /**
+         * Chain v3.3.0+ (effective values; {@code null} from an older node): the share of a based
+         * zk rollup's data fees held for the batch prover, in bps.
+         */
+        public Long proverRewardBps;
+        /** Chain v3.3.0+: the share held for the proposer of a based rollup without a validity proof. */
+        public Long proposerRewardBps;
+        /** Chain v3.3.0+: batch rewards switched off. */
+        public Boolean batchRewardsOff;
+        /** Chain v3.3.0+: blocks a reward commitment is held before it is pruned. */
+        public Long batchRewardCommitTtlBlocks;
     }
 
     /** A rollup's configuration and status. */
@@ -72,6 +83,8 @@ public final class Views {
         public long membersEpoch;
         /** Chain v3.2.8+: uqor deposited into a qledger-v1 rollup and not withdrawn. */
         public String depositPool = "0";
+        /** Chain v3.3.0+: uqor held for batch rewards and not yet paid. */
+        public String batchRewardPool = "0";
     }
 
     /** A settlement batch. */
@@ -118,6 +131,12 @@ public final class Views {
          * Zk.withdrawalsRootMatches}), not byte for byte.
          */
         public boolean withdrawalsRootReduced;
+        /** Chain v3.3.0+, based rollups: uqor this batch's reward claims. */
+        public String rewardClaim = "0";
+        /** Chain v3.3.0+: uqor paid out for this batch's reward. */
+        public String rewardPaid = "0";
+        /** Chain v3.3.0+: who the reward is paid to ({@code ""} while unclaimed). */
+        public String rewardTo = "";
     }
 
     /** A rollup's inbox (chain v3.2.8+). Hex fields are as the node serves them. */
@@ -333,6 +352,11 @@ public final class Views {
                 optLong(raw, "posted_data_retention_blocks", "postedDataRetentionBlocks");
         Object bond = present(pick(raw, "min_submitter_bond", "minSubmitterBond"));
         p.minSubmitterBond = bond == null ? null : asStr(bond, "");
+        p.proverRewardBps = optLong(raw, "prover_reward_bps", "proverRewardBps");
+        p.proposerRewardBps = optLong(raw, "proposer_reward_bps", "proposerRewardBps");
+        Object off = pick(raw, "batch_rewards_off", "batchRewardsOff");
+        p.batchRewardsOff = off == null || "".equals(off) ? null : Boolean.valueOf(String.valueOf(off));
+        p.batchRewardCommitTtlBlocks = optLong(raw, "batch_reward_commit_ttl_blocks", "batchRewardCommitTtlBlocks");
         return p;
     }
 
@@ -421,6 +445,7 @@ public final class Views {
         }
         r.membersEpoch = asLong(pick(raw, "members_epoch", "membersEpoch"), 0);
         r.depositPool = asStr(pick(raw, "deposit_pool", "depositPool"), "0");
+        r.batchRewardPool = asStr(pick(raw, "batch_reward_pool", "batchRewardPool"), "0");
         return r;
     }
 
@@ -474,6 +499,9 @@ public final class Views {
         b.inboxEnd = asLong(pick(raw, "inbox_end", "inboxEnd"), 0);
         b.withdrawalsRootReduced =
                 Boolean.TRUE.equals(pick(raw, "withdrawals_root_reduced", "withdrawalsRootReduced"));
+        b.rewardClaim = asStr(pick(raw, "reward_claim", "rewardClaim"), "0");
+        b.rewardPaid = asStr(pick(raw, "reward_paid", "rewardPaid"), "0");
+        b.rewardTo = asStr(pick(raw, "reward_to", "rewardTo"), "");
         return b;
     }
 }

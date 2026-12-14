@@ -8,6 +8,9 @@ from .decode import (
     RawEvent,
     decode_rdk_events,
     find_rdk_event,
+    RollupCreationBurn,
+    parse_rollup_creation_burns,
+    find_rollup_creation_burn,
 )
 
 __all__ = [
@@ -16,4 +19,7 @@ __all__ = [
     "DecodedRdkEvent",
     "decode_rdk_events",
     "find_rdk_event",
+    "RollupCreationBurn",
+    "parse_rollup_creation_burns",
+    "find_rollup_creation_burn",
 ]

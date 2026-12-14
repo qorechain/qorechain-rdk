@@ -104,6 +104,15 @@ type MsgSubmitBatch struct {
 	// sequence of the last post this batch consumes; DataHash must then be the
 	// inbox range commitment (InboxRangeHash). Zero for every other rollup.
 	InboxEnd uint64
+	// AnchorSignature (field 10) is the rollup creator's ML-DSA-87 signature
+	// over the batch's state anchor, and ValidatorSetHash (field 11) the hash
+	// it signs over. Empty when the batch is not anchored.
+	AnchorSignature  []byte
+	ValidatorSetHash []byte
+	// RewardTo is field 13 (chain v3.3.0+, based rollups): who the batch's
+	// reward is paid to. The account must have committed to this exact batch
+	// in an earlier block (MsgCommitBatchReward).
+	RewardTo string
 }
 
 func (MsgSubmitBatch) TypeURL() string { return TypeURLMsgSubmitBatch }
@@ -119,7 +128,10 @@ func (m MsgSubmitBatch) Marshal() []byte {
 	w.writeBytes(7, m.DataHash)
 	w.writeBytes(8, m.Proof)
 	w.writeBytes(9, m.WithdrawalsRoot)
+	w.writeBytes(10, m.AnchorSignature)
+	w.writeBytes(11, m.ValidatorSetHash)
 	w.writeUint64(12, m.InboxEnd)
+	w.writeString(13, m.RewardTo)
 	return w.bytes()
 }
 

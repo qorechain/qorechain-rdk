@@ -19,6 +19,7 @@ import { pqcVerify } from "@qorechain/sdk";
 import type { RdkClient } from "../client/rdk-client";
 import type { AnchorView, RollupView } from "../client/views";
 import { bytesToHex, decodeWireBytes, hexToBytes } from "../utils/bytes";
+import { isRestNotFound } from "../client/rest";
 
 /** The post-quantum algorithm the anchor signature uses. */
 export const RECEIPT_ALGORITHM = "ML-DSA-87";
@@ -337,6 +338,20 @@ function receiptFromParts(
  * rejected, or no anchor for the batch covers its state root yet. A receipt
  * for a batch that is not finalized yet verifies as pending.
  */
+/**
+ * Why a batch has no settlement receipt when its layer holds no anchor at
+ * all: a batch submitted without the rollup creator's ML-DSA-87 anchor
+ * signature writes no state anchor, so it can never yield a receipt (the node
+ * answers 404 for the layer's anchors).
+ */
+export function noAnchorMessage(rollupId: string, batchIndex: number | bigint): string {
+  return (
+    `batch ${batchIndex} of rollup "${rollupId}" has no state anchor: it was submitted without the rollup ` +
+    "creator's ML-DSA-87 anchor signature, so it can never yield a settlement receipt. Submit later batches " +
+    "with the creator's anchor signature (the kit adds it when the creator's post-quantum key signs)."
+  );
+}
+
 export async function buildSettlementReceipt(
   client: RdkClient,
   rollupId: string,
@@ -354,16 +369,28 @@ export async function buildSettlementReceipt(
     ? bytesToHex(decodeWireBytes(batch.stateRoot))
     : "";
 
-  const anchors = await client.rest.getAnchors(rollup.layerId);
+  let anchors: AnchorView[];
+  try {
+    anchors = await client.rest.getAnchors(rollup.layerId);
+  } catch (err) {
+    if (isRestNotFound(err)) throw new Error(noAnchorMessage(rollupId, batchIndex));
+    throw err;
+  }
   // A settlement anchor's layer height is its batch index: an anchor for
   // another index (a rejected batch's, or an unrelated one with the same root)
   // does not cover this batch.
   const covering = anchors.find(
     (a) => a.stateRoot && a.stateRoot === batchStateRootHex && a.layerHeight === batchIndex,
   );
-  const anchor = covering ?? (await client.rest.getLatestAnchor(rollup.layerId));
+  let anchor: AnchorView;
+  try {
+    anchor = covering ?? (await client.rest.getLatestAnchor(rollup.layerId));
+  } catch (err) {
+    if (isRestNotFound(err)) throw new Error(noAnchorMessage(rollupId, batchIndex));
+    throw err;
+  }
   if (!anchor.stateRoot) {
-    throw new Error(`no state anchor found for layer "${rollup.layerId}"`);
+    throw new Error(noAnchorMessage(rollupId, batchIndex));
   }
   if (!covering) {
     throw new Error(

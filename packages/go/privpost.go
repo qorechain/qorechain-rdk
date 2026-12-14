@@ -202,6 +202,10 @@ func SealEnvelope(in SealEnvelopeInput) ([]byte, error) {
 		if len(r.EncapsulationKey) != EncapsulationKeySize {
 			return nil, fmt.Errorf("privpost: key of %s is %d bytes, want %d", r.Member, len(r.EncapsulationKey), EncapsulationKeySize)
 		}
+		if IsWeakMLKEMPublicKey(r.EncapsulationKey) {
+			// Sealing to such a key would protect nothing: refuse rather than post.
+			return nil, fmt.Errorf("privpost: the key of %s gives no post-quantum protection; it cannot be sealed to", r.Member)
+		}
 		var pk mlkem1024.PublicKey
 		if err := pk.Unpack(r.EncapsulationKey); err != nil {
 			return nil, fmt.Errorf("privpost: key of %s: %w", r.Member, err)

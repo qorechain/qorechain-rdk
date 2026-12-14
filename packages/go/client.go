@@ -42,6 +42,16 @@ type ParamsView struct {
 	// MinSubmitterBond is the bond a qledger-v1 batch submitter must hold, in
 	// uqor (chain v3.2.8+); "" from an older node.
 	MinSubmitterBond string
+	// Chain v3.3.0+ (rdk-batch-rewards), effective values: the share of a
+	// based zk rollup's data fees held for the prover, and of a based rollup
+	// without a validity proof for its proposer, in basis points; nil from an
+	// older node.
+	ProverRewardBps   *uint64
+	ProposerRewardBps *uint64
+	BatchRewardsOff   bool
+	// BatchRewardCommitTTLBlocks is how many blocks a reward commitment is
+	// held before it is pruned (chain v3.3.0+).
+	BatchRewardCommitTTLBlocks *uint64
 }
 
 // RollupView holds a rollup's configuration and status.
@@ -89,6 +99,9 @@ type RollupView struct {
 	// DepositPool is the uqor deposited into a qledger-v1 rollup and not
 	// withdrawn (chain v3.2.8+); "0" when there is none.
 	DepositPool string
+	// BatchRewardPool is the uqor of the rollup's data fees held for its
+	// batches' submitters (chain v3.3.0+; "0" before).
+	BatchRewardPool string
 }
 
 // BatchView holds a settlement batch.
@@ -126,6 +139,12 @@ type BatchView struct {
 	// rdk-zk-canonical-inputs on). Compare a tree root with it modulo r
 	// (WithdrawalsRootMatches), not byte for byte.
 	WithdrawalsRootReduced bool
+	// Chain v3.3.0+ (based rollups): the uqor of data fees the batch's inbox
+	// range earned its submitter, what was paid when it became final, and who
+	// it is paid to ("" while unclaimed).
+	RewardClaim string
+	RewardPaid  string
+	RewardTo    string
 }
 
 // InboxView is a rollup's inbox (chain v3.2.8+). Hex fields are as the node
@@ -291,6 +310,10 @@ func MapParamsView(raw map[string]any) ParamsView {
 		PostedDataFeePerByte:          optionalU64(pick(raw, "posted_data_fee_per_byte", "postedDataFeePerByte")),
 		PostedDataRetentionBlocks:     optionalU64(pick(raw, "posted_data_retention_blocks", "postedDataRetentionBlocks")),
 		MinSubmitterBond:              asStr(pick(raw, "min_submitter_bond", "minSubmitterBond"), ""),
+		ProverRewardBps:               optionalU64(pick(raw, "prover_reward_bps", "proverRewardBps")),
+		ProposerRewardBps:             optionalU64(pick(raw, "proposer_reward_bps", "proposerRewardBps")),
+		BatchRewardsOff:               pick(raw, "batch_rewards_off", "batchRewardsOff") == true || pick(raw, "batch_rewards_off", "batchRewardsOff") == "true",
+		BatchRewardCommitTTLBlocks:    optionalU64(pick(raw, "batch_reward_commit_ttl_blocks", "batchRewardCommitTtlBlocks")),
 	}
 }
 
@@ -367,12 +390,13 @@ func MapRollupView(raw map[string]any) RollupView {
 		ProofSystem:        asStr(pick(raw, "proof_system", "proofSystem"), ""),
 		HasVerificationKey: pick(raw, "has_verification_key", "hasVerificationKey") == true,
 
-		Sequencing:   asStr(pick(raw, "sequencing"), ""),
-		ExecutionVm:  asStr(pick(raw, "execution_vm", "executionVm"), ""),
-		Privacy:      asStr(pick(raw, "privacy"), ""),
-		Members:      asStringList(pick(raw, "members")),
-		MembersEpoch: asU64(pick(raw, "members_epoch", "membersEpoch"), 0),
-		DepositPool:  asStr(pick(raw, "deposit_pool", "depositPool"), "0"),
+		Sequencing:      asStr(pick(raw, "sequencing"), ""),
+		ExecutionVm:     asStr(pick(raw, "execution_vm", "executionVm"), ""),
+		Privacy:         asStr(pick(raw, "privacy"), ""),
+		Members:         asStringList(pick(raw, "members")),
+		MembersEpoch:    asU64(pick(raw, "members_epoch", "membersEpoch"), 0),
+		DepositPool:     asStr(pick(raw, "deposit_pool", "depositPool"), "0"),
+		BatchRewardPool: asStr(pick(raw, "batch_reward_pool", "batchRewardPool"), "0"),
 	}
 }
 
@@ -423,6 +447,9 @@ func MapBatchView(raw map[string]any) BatchView {
 		InboxEnd:   asU64(pick(raw, "inbox_end", "inboxEnd"), 0),
 
 		WithdrawalsRootReduced: pick(raw, "withdrawals_root_reduced", "withdrawalsRootReduced") == true,
+		RewardClaim:            asStr(pick(raw, "reward_claim", "rewardClaim"), "0"),
+		RewardPaid:             asStr(pick(raw, "reward_paid", "rewardPaid"), "0"),
+		RewardTo:               asStr(pick(raw, "reward_to", "rewardTo"), ""),
 	}
 }
 
@@ -999,6 +1026,16 @@ func (c *RestClient) GetGroupProposalMessages(ctx context.Context, proposalID st
 	return msgs, nil
 }
 
+// HTTPStatusError is a REST call answered with a non-2xx status.
+type HTTPStatusError struct {
+	Op     string
+	Status int
+}
+
+func (e *HTTPStatusError) Error() string {
+	return fmt.Sprintf("%s failed: %d %s", e.Op, e.Status, http.StatusText(e.Status))
+}
+
 // BroadcastTxBytes broadcasts TxRaw bytes via the REST txs endpoint in
 // BROADCAST_MODE_SYNC and returns the raw response.
 func (c *RestClient) BroadcastTxBytes(ctx context.Context, txBytes []byte) (map[string]any, error) {
@@ -1023,7 +1060,7 @@ func (c *RestClient) BroadcastTxBytes(ctx context.Context, txBytes []byte) (map[
 	defer res.Body.Close()
 	respBody, _ := io.ReadAll(res.Body)
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return nil, fmt.Errorf("broadcast failed: %d %s", res.StatusCode, http.StatusText(res.StatusCode))
+		return nil, &HTTPStatusError{Op: "broadcast", Status: res.StatusCode}
 	}
 	var parsed any
 	if err := json.Unmarshal(respBody, &parsed); err != nil {
@@ -1055,6 +1092,10 @@ func (c *RestClient) SimulateTxBytes(ctx context.Context, txBytes []byte) (uint6
 	defer res.Body.Close()
 	respBody, _ := io.ReadAll(res.Body)
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		// A refusal carries the chain's text but no code: name it.
+		if d := DecodeSimulateError(string(respBody)); d.Code != 0 {
+			return 0, d
+		}
 		return 0, fmt.Errorf("simulate failed: %d %s", res.StatusCode, http.StatusText(res.StatusCode))
 	}
 	var parsed any
@@ -1362,4 +1403,27 @@ func (c *RdkClient) SuggestProfile(ctx context.Context, useCase string, fallback
 		return ProfileSuggestion{Profile: profile, Source: "advisory", Raw: json.RawMessage(result)}
 	}
 	return ProfileSuggestion{Profile: fallback, Source: "fallback", Raw: json.RawMessage(result)}
+}
+
+// AccountInfo is an account's number and next sequence (x/auth).
+type AccountInfo struct {
+	AccountNumber uint64
+	Sequence      uint64
+}
+
+// GetAccount reads an account's number and sequence
+// (/cosmos/auth/v1beta1/accounts/{address}).
+func (c *RestClient) GetAccount(ctx context.Context, address string) (AccountInfo, error) {
+	body, err := c.get(ctx, "/cosmos/auth/v1beta1/accounts/"+url.PathEscape(address))
+	if err != nil {
+		return AccountInfo{}, err
+	}
+	acct := asRecord(pick(body, "account"))
+	if base := asRecord(pick(acct, "base_account", "baseAccount")); len(base) > 0 {
+		acct = base
+	}
+	return AccountInfo{
+		AccountNumber: asU64(pick(acct, "account_number", "accountNumber"), 0),
+		Sequence:      asU64(pick(acct, "sequence"), 0),
+	}, nil
 }

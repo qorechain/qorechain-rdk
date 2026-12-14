@@ -462,7 +462,9 @@ def test_tx_methods_refuse_what_the_chain_would():
     tx.bond_rollup_submitter(rollup_id="r1", amount=5)
     tx.unbond_rollup_submitter(rollup_id="r1")
     tx.set_rollup_members(rollup_id="r1", members=["qor1a", "qor1b"])
-    tx.register_kem_key(public_key=bytes(1568))
+    with pytest.raises(ValueError, match="is all zeros, so it is not a real key"):
+        tx.register_kem_key(public_key=bytes(1568))
+    tx.register_kem_key(public_key=kem_keypair_from_seed(bytes(range(64)))[0])
     assert [c.messages[0].type_url for c in mock.calls] == [
         "/qorechain.rdk.v1.MsgSetVerificationKey",
         "/qorechain.rdk.v1.MsgPostRollupData",
