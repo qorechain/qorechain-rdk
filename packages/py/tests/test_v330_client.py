@@ -117,7 +117,7 @@ def test_shares_and_expected_reward():
     assert str(expected_batch_reward(e["posts"], e["bps"], fee_per_byte=e["feePerByte"])) == e["reward"]
 
 
-def test_all_zero_key_check():
+def test_key_structure_rule():
     for k in V330["keyStructure"]:
         pk = bytes.fromhex(k["publicKey"])
         weak = is_weak_ml_kem_public_key(pk) if k["algo"] == "mlkem1024" else is_weak_ml_dsa_public_key(pk)

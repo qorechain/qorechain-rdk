@@ -74,14 +74,14 @@ describe("v3.3.0 client vectors (shared with every language)", () => {
     expect(expectedBatchReward(e.posts, e.bps, { feePerByte: e.feePerByte }).toString()).toBe(e.reward);
   });
 
-  it("all-zero key check", () => {
+  it("key structure rule", () => {
     for (const k of fixture.keyStructure) {
       const pk = hexToBytes(k.publicKey);
       const weak = k.algo === "mlkem1024" ? isWeakMlKemPublicKey(pk) : isWeakMlDsaPublicKey(pk);
       expect(weak, k.name).toBe(k.weak);
     }
     const weakKem = fixture.keyStructure.find((k) => k.algo === "mlkem1024" && k.weak)!;
-    expect(() => registerKemKeyMsg({ sender: "qor1x", publicKey: hexToBytes(weakKem.publicKey) })).toThrow(/is all zeros, so it is not a real key/);
+    expect(() => registerKemKeyMsg({ sender: "qor1x", publicKey: hexToBytes(weakKem.publicKey) })).toThrow(/no post-quantum protection/);
   });
 
   it("default fees", () => {

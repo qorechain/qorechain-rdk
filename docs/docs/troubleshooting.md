@@ -102,9 +102,9 @@ The kit adds it for you.
   refused in CheckTx with no fee charged; an invalid proof that reaches a
   block costs the fee. Update the kit and send the registration once more; do
   not retry in a loop.
-- **pqc 230, the key is refused.** The chain does not accept this public key.
-  Derive the key again from your mnemonic with the kit, or generate a new key
-  pair. The kit refuses an all-zero key locally, so no fee is spent on one.
+- **pqc 230, weak key.** The chain refuses a key whose public values are not
+  spread like a real key's. The kit checks this first and refuses locally, so
+  no fee is spent. Derive the key again from your mnemonic.
 - **pqc 7, already registered.** Accepted when the key on chain is your own
   key. If another key is registered for the account, rotate it with
   `MsgRotatePQCKey`.

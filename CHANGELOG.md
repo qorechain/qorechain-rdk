@@ -41,9 +41,10 @@ works against v3.2.8 and later; the batch reward messages need v3.3.0.
   `safe_to_resend` or `unknown`.
 - **Rollup creation burn events in both forms.** `parseRollupCreationBurns`
   reads the creation burn with or without `rollup_id` on the event.
-- **All-zero post-quantum keys are refused locally.** Before registering an
-  ML-DSA key, publishing an ML-KEM key or sealing a private post to one, the
-  kit refuses a key whose public vector is all zeros, so no fee is spent on it.
+- **Post-quantum key structure check.** Before registering an ML-DSA key,
+  publishing an ML-KEM key or sealing a private post to one, the kit refuses a
+  key whose coefficients are not spread like a real key's, as the chain does
+  (pqc 230), so no fee is spent on it.
 
 ### Changed
 
@@ -55,7 +56,7 @@ works against v3.2.8 and later; the batch reward messages need v3.3.0.
 - **Key registration answers are checked.** "Already registered" (pqc 7) is
   accepted only when the key on chain is the client's own key; otherwise the
   error names `MsgRotatePQCKey`. A registration refused for its proof of
-  possession (pqc 231) or a refused key (pqc 230) is explained and not retried.
+  possession (pqc 231) or a weak key (pqc 230) is explained and not retried.
   For pqc 231: a missing proof is refused in CheckTx with no fee charged; an
   invalid proof that reaches a block costs the fee.
   TypeScript: the registration path now also catches a refusal the SDK raises

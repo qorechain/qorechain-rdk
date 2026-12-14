@@ -30,8 +30,8 @@ developer-facing front door for launching rollups on the network.
 for based rollups (commit, submit with `rewardTo`, claim), fees at the chain's
 minimum gas price by default, readable refusals from fee simulation, a
 resend check after a broadcast with an unknown outcome, the rollup creation
-burn read in both event forms, and a local refusal of an all-zero post-quantum
-key. Also fixes settlement receipts for batches that are
+burn read in both event forms, and a local check that refuses a post-quantum
+key the chain would refuse. Also fixes settlement receipts for batches that are
 not final yet. See the [changelog](CHANGELOG.md).
 
 **0.9.1**: qledger-v1 watchers and batch submitters read back posts made

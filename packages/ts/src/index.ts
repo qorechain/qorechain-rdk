@@ -76,7 +76,7 @@ export * from "./inbox";
 export * from "./privpost";
 export * from "./qledger";
 export * from "./rewards";
-// Post-quantum key checks run before a key is registered or sealed to.
+// Post-quantum key structure checks (the rule behind pqc code 230).
 export * from "./pqckeys";
 
 // Lifecycle: rollup/batch state-machine awareness and challenge-window math.

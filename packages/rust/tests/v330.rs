@@ -199,7 +199,7 @@ fn shares_and_expected_reward() {
 }
 
 #[test]
-fn key_check_fees_errors_burns() {
+fn key_structure_fees_errors_burns() {
     let v = vectors();
     for k in v["keyStructure"].as_array().unwrap() {
         let pk = hx(&k["publicKey"]);

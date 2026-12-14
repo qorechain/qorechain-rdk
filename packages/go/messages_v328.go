@@ -545,7 +545,7 @@ func registerKEMKeyError(publicKey []byte) string {
 	}
 	if IsWeakMLKEMPublicKey(publicKey) {
 		// The chain refuses a key without post-quantum structure (pqc 230).
-		return "the ML-KEM encapsulation key is all zeros, so it is not a real key; the chain refuses it. Generate a new key pair"
+		return "the ML-KEM encapsulation key gives no post-quantum protection (its coefficients are not spread like a real key's); the chain refuses it. Generate a new key pair"
 	}
 	return ""
 }
