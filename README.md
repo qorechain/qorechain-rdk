@@ -31,7 +31,7 @@ through authz `MsgExec` and x/group proposals (before, such a post stopped the
 batch planner and the fraud-proof flow), and transaction searches refuse to
 return a partial list. Upgrade if you run a watcher or submitter.
 
-**0.9.0**: support for QoreChain v3.2.8 (live on the testnet) in all five
+**0.9.0**: support for QoreChain v3.2.8 (live on mainnet and the testnet) in all five
 languages: rollup data posting, rollups ordered by the chain (based
 sequencing), qledger-v1 optimistic rollups whose fraud proofs the chain checks
 by re-running the batch (with a full executor, batch planner and fraud-proof
