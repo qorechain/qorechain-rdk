@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -240,6 +241,8 @@ type mockRest struct {
 	responses []string // broadcast responses, in order (default: code 0)
 	txLookups []string // tx-by-hash responses, in order ("" or none left: 404)
 	paths     []string
+	simStatus int    // simulate status (0: no simulate route, 404)
+	simBody   string // simulate response body
 }
 
 func (m *mockRest) Do(req *http.Request) (*http.Response, error) {
@@ -275,6 +278,8 @@ func (m *mockRest) Do(req *http.Request) (*http.Response, error) {
 			return reply(200, r)
 		}
 		return reply(200, `{"tx_response":{"code":0,"txhash":"ABC"}}`)
+	case path == "/cosmos/tx/v1beta1/simulate" && m.simStatus != 0:
+		return reply(m.simStatus, m.simBody)
 	case strings.HasPrefix(path, "/cosmos/tx/v1beta1/txs/"):
 		if len(m.txLookups) > 0 {
 			r := m.txLookups[0]
@@ -493,4 +498,69 @@ func TestHybridAutoWithoutRestFailsOnLegacyChain(t *testing.T) {
 	if _, err := tx.BuildTx(context.Background(), msgs, params); err == nil {
 		t.Error("auto sign-bytes on a legacy chain without a REST client must fail, not guess")
 	}
+}
+
+func TestHybridBroadcastWithoutFeeUsesSimulatedGas(t *testing.T) {
+	acc, kp, msgs, params, h := goldenHybridInput(t)
+	ctx := context.Background()
+	noFee := TxParams{Sequence: params.Sequence, AccountNumber: params.AccountNumber, Memo: params.Memo}
+	expect := func(tx *RdkTxClient, fee Fee) string {
+		p := noFee
+		p.Fee = fee
+		built, err := tx.BuildTx(ctx, msgs, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return BytesToHex(built.TxRaw)
+	}
+	connect := func(m *mockRest) *RdkTxClient {
+		client := mockRdkClient(m)
+		client.Network.ChainID = h.ChainID
+		return client.ConnectTx(acc, &HybridOptions{PqcKeypair: kp, SignBytesVersion: SignBytesV2})
+	}
+
+	t.Run("simulated x 1.4 at the floor", func(t *testing.T) {
+		m := &mockRest{simStatus: 200, simBody: `{"gas_info":{"gas_used":"250000"}}`}
+		tx := connect(m)
+		if _, err := tx.Broadcast(ctx, msgs, noFee); err != nil {
+			t.Fatal(err)
+		}
+		if len(m.broadcast) != 1 || BytesToHex(m.broadcast[0]) != expect(tx, DefaultFee(350000)) {
+			t.Error("expected the transaction with gas 350000 and fee 35000")
+		}
+	})
+	t.Run("an explicit fee is not simulated", func(t *testing.T) {
+		m := &mockRest{simStatus: 200, simBody: `{"gas_info":{"gas_used":"250000"}}`}
+		tx := connect(m)
+		if _, err := tx.Broadcast(ctx, msgs, params); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range m.paths {
+			if p == "/cosmos/tx/v1beta1/simulate" {
+				t.Error("an explicit fee must not be simulated")
+			}
+		}
+	})
+	t.Run("no estimate keeps the default", func(t *testing.T) {
+		m := &mockRest{}
+		tx := connect(m)
+		if _, err := tx.Broadcast(ctx, msgs, noFee); err != nil {
+			t.Fatal(err)
+		}
+		if len(m.broadcast) != 1 || BytesToHex(m.broadcast[0]) != expect(tx, DefaultFee(0)) {
+			t.Error("expected the default fee when the node gives no estimate")
+		}
+	})
+	t.Run("a refused simulation sends nothing", func(t *testing.T) {
+		m := &mockRest{simStatus: 400, simBody: `{"code":6,"message":"rpc error: code = Unknown desc = failed to execute message; message index: 0: batch index 400 outside the commitment window 1..16: invalid batch reward commitment [cosmossdk.io/errors@v1.0.2/errors.go:155] with gas used: '103352': unknown request"}`}
+		tx := connect(m)
+		_, err := tx.Broadcast(ctx, msgs, noFee)
+		var refused *DecodedSimulateError
+		if !errors.As(err, &refused) || refused.Code != 57 {
+			t.Fatalf("expected the decoded rdk 57 refusal, got %v", err)
+		}
+		if len(m.broadcast) != 0 {
+			t.Error("a refused simulation must not broadcast")
+		}
+	})
 }

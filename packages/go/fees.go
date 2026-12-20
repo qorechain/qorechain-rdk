@@ -9,8 +9,19 @@ import "strconv"
 // MinGasPrice is the minimum gas price both networks accept.
 const MinGasPrice = "0.1uqor"
 
-// DefaultGasLimit is the gas limit used when a call names none.
+// DefaultGasLimit is the gas limit used when a call names none and the fee
+// cannot be simulated (an offline backend, or a node that gives no estimate).
 const DefaultGasLimit uint64 = 200000
+
+// AutoGasMultiplierTenths is the multiplier, in tenths, applied to a simulated
+// gas estimate when a hybrid broadcast names no fee: 1.4, as in the
+// TypeScript kit's "auto" fee.
+const AutoGasMultiplierTenths uint64 = 14
+
+// AutoGasLimit is the gas limit for a simulated estimate: ceil(estimate x 1.4).
+func AutoGasLimit(simulated uint64) uint64 {
+	return (simulated*AutoGasMultiplierTenths + 9) / 10
+}
 
 // MinimumFeeAmount is the smallest fee in uqor the networks accept for
 // gasLimit: ceil(gasLimit x 0.1).

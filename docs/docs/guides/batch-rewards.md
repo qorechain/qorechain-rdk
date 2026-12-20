@@ -17,9 +17,11 @@ pays nobody.
 
 1. **Commit.** Before submitting, the account that will be paid sends
    `MsgCommitBatchReward` with a commitment over the chain id, the batch's full
-   content and its own address. The commitment must be for a batch index at
-   most 15 ahead of the next one, and it lapses after
-   `batch_reward_commit_ttl_blocks`.
+   content and its own address. Two rules apply at once: the commitment must be
+   for a batch index from the next one up to 15 ahead (next..next+15), and it
+   expires after `batch_reward_commit_ttl_blocks` blocks. Read the TTL from
+   `/qorechain/rdk/v1/params` (`rdk.params()`) rather than hard-coding it; the
+   testnet has 1200. Expired commitments are pruned a few per block.
 2. **Submit.** In a later block, submit the batch with `rewardTo` set to that
    account. The chain checks the commitment against the batch as submitted.
 3. **Get paid.** When the batch finalizes, the reward is paid to `rewardTo`.

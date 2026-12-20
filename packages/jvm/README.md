@@ -7,6 +7,44 @@ native account derivation, and full transaction signing and broadcast for the `r
 
 **Status:** Available.
 
+## 0.10.0 on chain v3.3.0
+
+**Step 1: the account's post-quantum key.** An account with no key on chain
+may send only its key registration, and from chain v3.3.0 the registration
+(`MsgRegisterPQCKeyV2`) carries a proof of possession. Resolve the key from the
+mnemonic as below; when the chain holds none yet, the client registers it,
+with the proof, in a transaction of its own before your first transaction.
+A key already on chain is used as it is.
+
+**Fees.** The minimum gas price is 0.1 uqor per gas. When `TxParams.fee` is null, the client simulates the transaction on the node and uses the estimate
+x 1.4 at that price; a refusal at simulation is returned with its code and
+nothing is sent. Only when the node gives no estimate does it fall back to
+200000 gas (20000 uqor), too little for most hybrid transactions (a deposit
+uses about 250000 gas, a batch submission 700000 or more). The key
+registration has a fixed fee: 600000 gas, 90000 uqor.
+
+**Batch rewards (based rollups).** The commitment goes in an earlier block than the batch, for a batch index
+from the next one up to 15 ahead, and it expires after
+`batch_reward_commit_ttl_blocks` (read it from the params). The reward is paid
+at finality.
+
+```java
+tx.broadcast(List.of(tx.commitBatchReward(batch)), params);
+batch.rewardTo = account.address;
+tx.broadcast(List.of(tx.submitBatch(batch)), nextParams); // a later block
+```
+
+Refusals you may meet:
+
+- **pqc 231**: the key registration's proof of possession is missing or does
+  not verify. A missing proof is refused in CheckTx with no fee charged; an
+  invalid proof that reaches a block costs the fee.
+- **pqc 8**: the account has no post-quantum key yet, so it may send only its
+  key registration.
+- **pqc 20**: the account has a key, so every transaction needs the hybrid
+  signature.
+- **sdk 13**: the fee is below 0.1 uqor per gas (nothing is charged).
+
 ## Requirements
 
 - Java 21 or newer (the QoreChain Java SDK this client builds hybrid transactions with targets

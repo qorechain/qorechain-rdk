@@ -26,6 +26,34 @@ cp .env.example .env
 Edit `.env`: set `QORE_NETWORK`, the `QORE_*_URL` endpoints, and your operator key
 (`QORE_OPERATOR_PRIVATE_KEY_HEX` or `QORE_MNEMONIC`). Never commit `.env`.
 
+## Key registration and fees (chain v3.3.0)
+
+- **First transaction.** `src/signer.ts` resolves the operator's post-quantum
+  key from `QORE_MNEMONIC` (or `QORE_PQC_SEED_HEX`). When the chain holds no key
+  for the account yet, the RDK first sends `MsgRegisterPQCKeyV2` with the key's
+  proof of possession, in a transaction of its own (600000 gas, 90000 uqor),
+  then your transaction. An account with no key may send nothing else (pqc 8);
+  an account with a key must sign hybrid (pqc 20).
+- **pqc 231.** The registration's proof of possession is missing or does not
+  verify. A missing proof is refused in CheckTx with no fee charged; an invalid
+  proof that reaches a block costs the fee. Update `@qorechain/rdk` and send it
+  once more; do not retry in a loop.
+- **Fees.** Transactions are priced `"auto"`: simulated, then charged at
+  `QORE_GAS_PRICE` (default `0.15uqor`; the networks refuse less than
+  `0.1uqor` per gas, sdk 13).
+- **Batch rewards (based rollups).** Part of every post's data fee is held for
+  the batch that consumes it. To be paid, commit to the exact batch in an
+  earlier block, then submit it naming yourself:
+
+  ```ts
+  await tx.commitBatchReward({ batch });                  // block N
+  await tx.submitBatch({ ...batch, rewardTo: tx.address }); // block N+1 or later
+  ```
+
+  The commitment is for a batch index from the next one up to 15 ahead and
+  expires after `batch_reward_commit_ttl_blocks` (read it from the params). The
+  reward is paid when the batch finalizes.
+
 ## Scripts
 
 ```sh

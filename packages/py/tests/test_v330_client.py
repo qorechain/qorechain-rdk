@@ -282,7 +282,7 @@ def test_broadcast_timeout_carries_hash_and_sequence_and_is_not_retried():
         client.pause_rollup(rollup_id="r-1", reason="")
     err = info.value
     assert err.signed_sequence == 9
-    posted = [c for c in t.calls if c[0] == "POST"]
+    posted = [c for c in t.calls if c[0] == "POST" and c[1].endswith("/cosmos/tx/v1beta1/txs")]
     assert len(posted) == 1
     tx_bytes = base64.b64decode(json.loads(posted[0][2])["tx_bytes"])
     assert err.tx_hash == hashlib.sha256(tx_bytes).hexdigest().upper()
@@ -305,3 +305,56 @@ def test_gateway_error_is_uncertain():
     client, _ = _client(T(routes=dict(ACCOUNT)), include=False)
     with pytest.raises(BroadcastUncertainError):
         client.pause_rollup(rollup_id="r-1", reason="")
+
+
+# --- automatic gas when a call names no options ---
+
+
+def _posted_fee(t):
+    from cosmpy.protos.cosmos.tx.v1beta1.tx_pb2 import AuthInfo, TxRaw
+
+    posted = [c for c in t.calls if c[0] == "POST" and c[1].endswith("/cosmos/tx/v1beta1/txs")]
+    assert len(posted) == 1
+    raw = TxRaw.FromString(base64.b64decode(json.loads(posted[0][2])["tx_bytes"]))
+    fee = AuthInfo.FromString(raw.auth_info_bytes).fee
+    return fee.gas_limit, fee.amount[0].amount
+
+
+def test_no_options_uses_simulated_gas_times_1_4_at_the_fee_floor():
+    routes = dict(ACCOUNT)
+    routes["/cosmos/tx/v1beta1/simulate"] = {"gas_info": {"gas_used": "250000"}}
+    t = Transport(posts=[{"tx_response": {"code": 0, "txhash": "AB"}}], routes=routes)
+    client, _ = _client(t, include=False)
+    client.pause_rollup(rollup_id="r-1", reason="")
+    assert _posted_fee(t) == (350000, "35000")
+
+
+def test_explicit_options_are_not_simulated():
+    t = Transport(posts=[{"tx_response": {"code": 0, "txhash": "AB"}}], routes=dict(ACCOUNT))
+    client, _ = _client(t, include=False)
+    client.pause_rollup(rollup_id="r-1", reason="", opts=TxOptions(gas_limit=300000))
+    assert not [c for c in t.calls if c[1].endswith("/simulate")]
+    assert _posted_fee(t) == (300000, "30000")
+
+
+def test_no_estimate_keeps_the_default_gas():
+    t = Transport(posts=[{"tx_response": {"code": 0, "txhash": "AB"}}], routes=dict(ACCOUNT))
+    client, _ = _client(t, include=False)
+    client.pause_rollup(rollup_id="r-1", reason="")
+    assert _posted_fee(t) == (200000, "20000")
+
+
+def test_refused_simulation_sends_nothing():
+    routes = dict(ACCOUNT)
+    routes["/cosmos/tx/v1beta1/simulate"] = HttpResponse(
+        400,
+        "Bad Request",
+        json.dumps({"code": 6, "message": "rpc error: code = Unknown desc = failed to execute message; message index: 0: batch index 400 outside the commitment window 1..16: invalid batch reward commitment [cosmossdk.io/errors@v1.0.2/errors.go:155] with gas used: '103352': unknown request"}),
+    )
+    t = Transport(routes=routes)
+    client, _ = _client(t, include=False)
+    from qorrdk.tx.client import SimulateRefusedError
+
+    with pytest.raises(SimulateRefusedError):
+        client.pause_rollup(rollup_id="r-1", reason="")
+    assert not [c for c in t.calls if c[1].endswith("/cosmos/tx/v1beta1/txs")]

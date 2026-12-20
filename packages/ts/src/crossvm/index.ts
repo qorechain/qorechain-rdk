@@ -6,10 +6,11 @@
  * builds the EVM calldata for it and checks whether it is actually live.
  *
  * **Read this before relying on it.** The precompile is **not active on
- * qorechain-vladi (mainnet) or qorechain-diana (testnet)** today: it runs only
- * once governance lists its address in the EVM parameter
- * `active_static_precompiles`, which does not include it on either network
- * (checked 27 October 2026). From chain
+ * qorechain-vladi (mainnet)**: it runs only once governance lists its address
+ * in the EVM parameter `active_static_precompiles`, and mainnet lists none
+ * (checked 21 December 2026). On qorechain-diana (testnet) it is listed and
+ * reaches allowlisted targets. On mainnet it is built into v3.3.0 and opens
+ * step by step through governance. From chain
  * v3.2.3 it also reaches only the targets governance allowlists in the
  * cross-VM parameter `bridge_allowed_targets`; an empty list keeps it shut.
  *
@@ -23,7 +24,9 @@
  * answers only `executeCrossVMCall(uint8,string,bytes) returns (bytes)` with
  * `targetVM` 1 (QoreChain Native), and ABI-encodes its result: decode it with
  * {@link decodeCrossVmResult} (Solidity: `abi.decode(ret, (bytes))`). A
- * refusal reverts with `Error(string)` ({@link decodeRevertReason}). The
+ * refusal reverts with `Error(string)` ({@link decodeRevertReason}). From
+ * v3.3.0 a contract that needs to be called back while its call runs uses
+ * {@link CROSS_VM_CALLBACK_SIGNATURE} instead (`callback: true`). The
  * Native contract sees the CALLER of `0x…0901` as its sender, not
  * `tx.origin`. The allowlist is served at `/qorechain/crossvm/v1/params`
  * ({@link getCrossVmParams}).
@@ -45,6 +48,20 @@ export const CROSS_VM_PRECOMPILE = "0x0000000000000000000000000000000000000901";
  * the precompile, even on a network that had activated it.
  */
 export const CROSS_VM_DEFAULT_SIGNATURE = "executeCrossVMCall(uint8,string,bytes)";
+
+/**
+ * The callback form of the call, from chain v3.3.0 (switch
+ * `crossvm-evm-callback`): `executeCrossVMCallWithCallback(uint8 targetVM,
+ * string targetContract, bytes payload)`, selector `0xe152b7a0`. Same
+ * arguments and answer as {@link CROSS_VM_DEFAULT_SIGNATURE}; a contract that
+ * calls it asks to be callable back from the target while its call runs (a
+ * swap or flash-loan callback), so it must be written to be reentered. Where
+ * the switch is off the precompile refuses it as an unknown method. Use it
+ * only when the contract needs the callback; the plain call is unchanged.
+ * Setting bit 0x80 on `targetVM` is not a way to ask for it: the chain refuses
+ * such a target.
+ */
+export const CROSS_VM_CALLBACK_SIGNATURE = "executeCrossVMCallWithCallback(uint8,string,bytes)";
 
 /**
  * The `targetVM` values the precompile accepts. Any other value is refused.
@@ -127,6 +144,11 @@ export interface CrossVmCall {
    * EVM→QoreChain Native direction this tooling exists for.
    */
   targetVm?: CrossVmTarget;
+  /**
+   * Encode the callback form ({@link CROSS_VM_CALLBACK_SIGNATURE}) instead of
+   * the plain call. Defaults to `false`.
+   */
+  callback?: boolean;
 }
 
 /**
@@ -143,7 +165,7 @@ export function encodeCrossVmCalldata(call: CrossVmCall): string {
   if (targetVm !== CROSS_VM_TARGET.EVM && targetVm !== CROSS_VM_TARGET.NATIVE) {
     throw new Error(`unsupported cross-VM target ${String(targetVm)}: the precompile accepts 0 (EVM) or 1 (Native)`);
   }
-  const selector = functionSelector(CROSS_VM_DEFAULT_SIGNATURE).slice(2);
+  const selector = functionSelector(call.callback ? CROSS_VM_CALLBACK_SIGNATURE : CROSS_VM_DEFAULT_SIGNATURE).slice(2);
   const contractBytes = new TextEncoder().encode(call.contract);
   const msgBytes = typeof call.msg === "string" ? new TextEncoder().encode(call.msg) : call.msg;
   // uint8 is static, so it sits inline as the first head word; the string and

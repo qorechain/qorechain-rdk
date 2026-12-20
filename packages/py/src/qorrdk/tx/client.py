@@ -69,7 +69,7 @@ from ..lifecycle.state_machine import assert_rollup_action
 from ..errors import DecodedSimulateError, decode_simulate_error
 from ..pqckeys import assert_pqc_key_structure
 from . import messages as msgs
-from .fees import DEFAULT_GAS_LIMIT, minimum_fee_amount
+from .fees import DEFAULT_GAS_LIMIT, auto_gas_limit, minimum_fee_amount
 from .messages import EncodedMsg
 from .resend import BroadcastUncertainError, ResendCheck, check_before_resend as _check_before_resend
 
@@ -536,7 +536,29 @@ class RdkTxClient:
             m.type_url in _PQC_REGISTRATION_TYPES for m in encoded
         ):
             self._register_pqc_key()
-        return self._broadcast_hybrid(encoded, opts)
+        return self._broadcast_hybrid(encoded, self._auto_options(encoded, opts))
+
+    def _auto_options(
+        self, encoded: list[EncodedMsg], opts: Optional[TxOptions]
+    ) -> Optional[TxOptions]:
+        """Options for a call that named none: gas from a simulation x 1.4, fee
+        at the networks' floor for that gas. A fixed 200000 gas is too little
+        for most hybrid transactions (a deposit uses about 250000, a batch
+        submission 700000 or more) and an out-of-gas transaction still pays its
+        fee. A refusal at simulation raises :class:`SimulateRefusedError`
+        (nothing sent, no fee); a node that gives no estimate keeps the default.
+        Explicit options are used as given."""
+        if opts is not None or any(m.type_url in _PQC_REGISTRATION_TYPES for m in encoded):
+            return opts
+        try:
+            gas = self.simulate(encoded)
+        except SimulateRefusedError:
+            raise
+        except (RuntimeError, OSError, ValueError):
+            return None
+        if gas <= 0:
+            return None
+        return TxOptions(gas_limit=max(auto_gas_limit(gas), DEFAULT_GAS_LIMIT))
 
     def _register_pqc_key(self) -> BroadcastResult:
         """Register this client's ML-DSA-87 key with ``MsgRegisterPQCKeyV2``.

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   CROSS_VM_PRECOMPILE,
+  CROSS_VM_CALLBACK_SIGNATURE,
   CROSS_VM_DEFAULT_SIGNATURE,
   functionSelector,
   CROSS_VM_TARGET,
@@ -155,5 +156,18 @@ describe("cross-VM result and refusal decoding (chain v3.2.5)", () => {
     expect((await crossVmTargetReady("https://r", "qor1a", reply([pc], []))).reason).toMatch(/not in bridge_allowed_targets/);
     expect((await crossVmTargetReady("https://r", "qor1a", reply([pc], ["cosmwasm:qor1a"]))).ready).toBe(true);
     expect((await crossVmTargetReady("https://r", "qor1a", reply([pc], [], 501))).reason).toMatch(/501/);
+  });
+
+  it("encodes the v3.3.0 callback form with selector 0xe152b7a0 and the same arguments", () => {
+    expect(functionSelector(CROSS_VM_CALLBACK_SIGNATURE)).toBe("0xe152b7a0");
+    const plain = encodeCrossVmCalldata({ contract: "qor1x", msg: '{"a":1}' });
+    const cb = encodeCrossVmCalldata({ contract: "qor1x", msg: '{"a":1}', callback: true });
+    expect(cb.slice(0, 10)).toBe("0xe152b7a0");
+    expect(plain.slice(0, 10)).toBe("0x3c11078c");
+    expect(cb.slice(10)).toBe(plain.slice(10));
+  });
+
+  it("never asks for a callback by setting bit 0x80 on the target", () => {
+    expect(() => encodeCrossVmCalldata({ contract: "qor1x", msg: "{}", targetVm: 0x81 as unknown as 1 })).toThrow(/unsupported cross-VM target/);
   });
 });

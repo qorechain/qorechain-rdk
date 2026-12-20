@@ -27,7 +27,10 @@ pub use codecs::{
     MsgUnbondRollupSubmitterResponse, MsgUpdateVerificationKey, RdkMsg, PQC_TYPE_URL_PREFIX,
     TYPE_URL_PREFIX,
 };
-pub use fees::{minimum_fee_amount, DEFAULT_GAS_LIMIT, MIN_GAS_PRICE};
+pub use fees::{
+    auto_gas_limit, minimum_fee_amount, AUTO_GAS_MULTIPLIER_TENTHS, DEFAULT_GAS_LIMIT,
+    MIN_GAS_PRICE,
+};
 pub use lifecycle::{
     assert_rollup_action, batch_transitions, can_perform_rollup_action, challenge_window_deadline,
     is_batch_final, is_challenge_window_closed, LifecycleError, RollupAction,

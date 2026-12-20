@@ -73,6 +73,45 @@ impl RestClient {
         self.transport.clone()
     }
 
+    /// POST signed `TxRaw` bytes to `/cosmos/tx/v1beta1/simulate`. `Ok` is the
+    /// estimated gas (`gas_info.gas_used`); a refusal the kit can name is
+    /// `Err(Some(decoded))`; anything else (no route, an unreadable answer, a
+    /// transport failure) is `Err(None)`.
+    pub fn simulate_tx_bytes(
+        &self,
+        tx_base64: &str,
+    ) -> Result<u64, Option<Box<crate::errors::DecodedSimulateError>>> {
+        let mut headers = HashMap::new();
+        headers.insert("content-type".to_string(), "application/json".to_string());
+        headers.insert("accept".to_string(), "application/json".to_string());
+        let body = serde_json::json!({ "tx_bytes": tx_base64 }).to_string();
+        let resp = self
+            .transport
+            .send(HttpRequest {
+                method: Method::Post,
+                url: format!("{}/cosmos/tx/v1beta1/simulate", self.base),
+                headers,
+                body: Some(body),
+            })
+            .map_err(|_| None)?;
+        if !resp.ok() {
+            let decoded = crate::errors::decode_simulate_error(&resp.body);
+            return Err(if decoded.code != 0 {
+                Some(Box::new(decoded))
+            } else {
+                None
+            });
+        }
+        let v: Value = serde_json::from_str(&resp.body).map_err(|_| None)?;
+        let info = v.get("gas_info").or_else(|| v.get("gasInfo")).unwrap_or(&v);
+        let used = info.get("gas_used").or_else(|| info.get("gasUsed"));
+        match used {
+            Some(Value::String(s)) => s.parse::<u64>().map_err(|_| None),
+            Some(Value::Number(n)) => n.as_u64().ok_or(None),
+            _ => Err(None),
+        }
+    }
+
     fn get(&self, path: &str) -> Result<Value, RestError> {
         let mut headers = HashMap::new();
         headers.insert("accept".to_string(), "application/json".to_string());

@@ -3,6 +3,7 @@ package rdk
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -185,7 +186,7 @@ func (c *RdkTxClient) buildHybrid(messages []Msg, p TxParams, version SignBytesV
 // hybrid-signature failure, the form is resolved again bypassing the cache and,
 // if the network now names a different one, the transaction is re-signed and
 // broadcast once more.
-func (c *RdkTxClient) broadcastHybrid(ctx context.Context, messages []Msg, p TxParams) (map[string]any, error) {
+func (c *RdkTxClient) broadcastHybrid(ctx context.Context, messages []Msg, p TxParams, auto bool) (map[string]any, error) {
 	if c.Hybrid.IncludePqcPublicKey && !isPqcRegistrationOnly(messages) {
 		consumed, err := c.registerPqcKey(ctx, p)
 		if err != nil {
@@ -196,7 +197,39 @@ func (c *RdkTxClient) broadcastHybrid(ctx context.Context, messages []Msg, p TxP
 			p.Sequence++
 		}
 	}
+	if auto && !isPqcRegistrationOnly(messages) {
+		fee, err := c.autoFee(ctx, messages, p)
+		if err != nil {
+			return nil, err
+		}
+		p.Fee = fee
+	}
 	return c.signAndBroadcastHybrid(ctx, messages, p)
+}
+
+// autoFee is the fee for a broadcast that named none: gas from a simulation
+// x 1.4, at the networks' floor. A fixed 200000 gas is too little for most
+// hybrid transactions (a deposit uses about 250000, a batch submission 700000
+// or more), and an out-of-gas transaction still pays its fee. A refusal at
+// simulation (*DecodedSimulateError) is returned and nothing is sent; a node
+// that gives no estimate keeps the default fee.
+func (c *RdkTxClient) autoFee(ctx context.Context, messages []Msg, p TxParams) (Fee, error) {
+	gas, err := c.Simulate(ctx, messages, p)
+	if err != nil {
+		var refused *DecodedSimulateError
+		if errors.As(err, &refused) {
+			return Fee{}, err
+		}
+		return p.Fee, nil
+	}
+	if gas == 0 {
+		return p.Fee, nil
+	}
+	limit := AutoGasLimit(gas)
+	if limit < DefaultGasLimit {
+		limit = DefaultGasLimit
+	}
+	return DefaultFee(limit), nil
 }
 
 // signAndBroadcastHybrid is one hybrid broadcast, with the sign-bytes retry.

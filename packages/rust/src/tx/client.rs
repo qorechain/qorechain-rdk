@@ -145,6 +145,10 @@ pub enum TxError {
     /// [`RdkTxClient::check_before_resend`] first.
     #[error(transparent)]
     Uncertain(#[from] super::resend::BroadcastUncertainError),
+    /// The node refused the transaction at fee simulation, before anything was
+    /// sent: no fee was charged.
+    #[error("{0}")]
+    SimulateRefused(Box<crate::errors::DecodedSimulateError>),
 }
 
 /// Per-transaction options: the fee and an optional memo. A zero
@@ -592,7 +596,41 @@ impl<S: Signer> RdkTxClient<S> {
         {
             self.register_pqc_key(hybrid)?;
         }
-        self.broadcast_hybrid(hybrid, any, opts)
+        let auto = self.auto_options(hybrid, &any, opts)?;
+        self.broadcast_hybrid(hybrid, any, auto.as_ref().unwrap_or(opts))
+    }
+
+    /// Options for a hybrid broadcast that named no fee (`TxOptions::default()`:
+    /// gas 200000, fee 0): gas from a simulation on the node x 1.4, at the
+    /// fee floor. A fixed 200000 gas is too little for most hybrid
+    /// transactions (a deposit uses about 250000, a batch submission 700000 or
+    /// more), and an out-of-gas transaction still pays its fee. A refusal at
+    /// simulation is [`TxError::SimulateRefused`] (nothing sent, no fee); a node
+    /// that gives no estimate keeps the default. Any other gas limit or a
+    /// non-zero fee is used as given.
+    fn auto_options(
+        &self,
+        hybrid: &HybridConfig,
+        any: &cosmrs::Any,
+        opts: &TxOptions,
+    ) -> Result<Option<TxOptions>, TxError> {
+        if opts.gas_limit != super::fees::DEFAULT_GAS_LIMIT || opts.fee_amount_uqor != 0 {
+            return Ok(None);
+        }
+        let version = self.resolve_sign_bytes_version_with(hybrid.sign_bytes, false)?;
+        let tx = self.sign_hybrid_any(hybrid, any.clone(), opts, version)?;
+        match self
+            .rest
+            .simulate_tx_bytes(&base64_encode(&tx.tx_raw_bytes))
+        {
+            Ok(gas) if gas > 0 => Ok(Some(TxOptions {
+                gas_limit: super::fees::auto_gas_limit(gas).max(super::fees::DEFAULT_GAS_LIMIT),
+                fee_amount_uqor: 0,
+                memo: opts.memo.clone(),
+            })),
+            Ok(_) | Err(None) => Ok(None),
+            Err(Some(decoded)) => Err(TxError::SimulateRefused(decoded)),
+        }
     }
 
     /// Broadcast `MsgRegisterPQCKeyV2` for the client's key, with a proof of

@@ -15,10 +15,15 @@
  * that `native_only: true` refuses any calldata — a cross-VM call included —
  * and a non-empty `allowed_targets` must list the precompile's address.
  *
+ * From chain v3.3.0 a contract that must be called back while its call runs
+ * (a swap or flash-loan callback) uses executeCrossVMCallWithCallback instead:
+ * set QORE_CROSSVM_CALLBACK=1. The plain call is unchanged.
+ *
  * Run: npm run crossvm-call
  */
 import {
   CROSS_VM_PRECOMPILE,
+  CROSS_VM_CALLBACK_SIGNATURE,
   CROSS_VM_DEFAULT_SIGNATURE,
   CROSS_VM_TARGET,
   crossVmTargetReady,
@@ -32,6 +37,8 @@ const client = getClient();
 // The QoreChain Native contract you want to call, and its execute message (JSON).
 const nativeContract = process.env.QORE_CW_CONTRACT ?? "qor1examplecontractxxxxxxxxxxxxxxxxxxxxxxx";
 const executeMsg = JSON.stringify({ increment: {} });
+const callback = process.env.QORE_CROSSVM_CALLBACK === "1";
+const signature = callback ? CROSS_VM_CALLBACK_SIGNATURE : CROSS_VM_DEFAULT_SIGNATURE;
 
 const status = await crossVmTargetReady(client.network.endpoints.rest, nativeContract);
 console.log(`Cross-VM call to ${nativeContract} on ${client.network.chainId}: ${status.ready ? "READY" : "NOT READY"}`);
@@ -45,11 +52,12 @@ const calldata = encodeCrossVmCalldata({
   contract: nativeContract,
   msg: executeMsg,
   targetVm: CROSS_VM_TARGET.NATIVE,
+  callback,
 });
 
 console.log("Cross-VM precompile :", CROSS_VM_PRECOMPILE);
-console.log("Signature           :", CROSS_VM_DEFAULT_SIGNATURE);
-console.log("Selector            :", functionSelector(CROSS_VM_DEFAULT_SIGNATURE));
+console.log("Signature           :", signature);
+console.log("Selector            :", functionSelector(signature));
 console.log("Target              :", nativeContract, "(QoreChain Native)");
 console.log("Execute msg         :", executeMsg);
 console.log("EVM calldata        :", calldata);

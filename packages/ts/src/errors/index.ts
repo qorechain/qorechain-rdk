@@ -141,6 +141,8 @@ export const RDK_ERRORS: Readonly<Record<number, RdkErrorInfo>> = {
  * its post-quantum keys, with what to do about each.
  */
 export const PQC_ERRORS: Readonly<Record<number, RdkErrorInfo>> = {
+  8: { kind: "pqc_no_key", message: "this account has no post-quantum key yet, so it may send only its key registration", hint: "register the key first (MsgRegisterPQCKeyV2 with a proof of possession); the kit does this before the first transaction when the key is not on chain" },
+  20: { kind: "pqc_hybrid_required", message: "this account has a post-quantum key, so every transaction needs the hybrid signature", hint: "sign hybrid with the registered key (give the client its post-quantum keypair)" },
   7: {
     kind: "pqc_key_already_registered",
     message: "this account already has a post-quantum key",
@@ -245,6 +247,8 @@ export const CHAIN_ERROR_TEXT: Readonly<Record<string, Readonly<Record<number, s
   },
   pqc: {
     7: "PQC account already registered",
+    8: "classical fallback not allowed",
+    20: "hybrid PQC signature required",
     230: "PQC public key gives no post-quantum protection",
     231: "PQC proof of possession does not verify",
     232: "PQC key was used by this account before",

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from . import codecs
 from .client import BroadcastResult, RdkTxClient, SignAndBroadcastBackend, SimulateRefusedError, TxOptions
-from .fees import DEFAULT_GAS_LIMIT, MIN_GAS_PRICE, minimum_fee_amount
+from .fees import AUTO_GAS_MULTIPLIER, DEFAULT_GAS_LIMIT, MIN_GAS_PRICE, auto_gas_limit, minimum_fee_amount
 from .resend import BroadcastUncertainError, ResendCheck, check_before_resend
 from .mock import MockCall, MockTxClient
 from .messages import (
@@ -43,6 +43,8 @@ __all__ = [
     "codecs",
     "SimulateRefusedError",
     "DEFAULT_GAS_LIMIT",
+    "AUTO_GAS_MULTIPLIER",
+    "auto_gas_limit",
     "MIN_GAS_PRICE",
     "minimum_fee_amount",
     "BroadcastUncertainError",

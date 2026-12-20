@@ -14,12 +14,13 @@ and a scaffold template to start from.
 > This tooling covers **EVM → QoreChain Native** only. SVM is a separate runtime and is
 > not part of the cross-VM precompile.
 
-:::caution Not yet active on mainnet or testnet
-The precompile is built into the validators' binary but runs only once governance
-lists its address in the EVM parameter `active_static_precompiles`, which does
-**not** list it on either network (checked 30 October 2026). It also reaches only
-the targets governance allowlists in the cross-VM parameter
-`bridge_allowed_targets` (each `<vm>:<contract>`), which is empty on the testnet.
+:::caution Not yet active on mainnet
+The precompile is built into v3.3.0 and opens on mainnet step by step through
+governance. It runs only once governance lists its address in the EVM parameter
+`active_static_precompiles`, which mainnet does **not** list (checked 21 December
+2026; the testnet lists it). It also reaches only the targets governance
+allowlists in the cross-VM parameter `bridge_allowed_targets` (each
+`<vm>:<contract>`; a few are allowlisted on the testnet).
 
 Until then, **a call to it succeeds and does nothing.** Its address has no code,
 and the EVM treats a call to such an address as a success with empty return
@@ -69,6 +70,17 @@ different function selector, which the precompile never matched — so no call
 encoded with an older release could have reached it, even on a network that had
 activated it. Re-encode with 0.6.0 or later.
 :::
+
+## Calls that need a callback (chain v3.3.0)
+
+A contract that must be called back while its cross-VM call runs (a swap or
+flash-loan callback) calls `executeCrossVMCallWithCallback(uint8,string,bytes)`
+(selector `0xe152b7a0`) instead: same arguments and answer. Such a contract must
+be written to be reentered. Where the network has not enabled callbacks the
+precompile refuses this selector as an unknown method; the plain call is
+unchanged. Encode it with `encodeCrossVmCalldata({ ..., callback: true })`
+(`CROSS_VM_CALLBACK_SIGNATURE`). Never set bit 0x80 on `targetVM` to ask for a
+callback: the chain refuses such a target.
 
 ## The result, and refusals (chain v3.2.5)
 

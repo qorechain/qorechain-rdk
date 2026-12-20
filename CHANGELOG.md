@@ -30,8 +30,11 @@ works against v3.2.8 and later; the batch reward messages need v3.3.0.
   the code behind a refused simulation (rdk, pqc and the common sdk codes),
   with a stable kind, a hint and the chain's detail for the case. The
   TypeScript, Python, Go and Java clients raise it from `simulate` (the Rust
-  client's `simulate` stays offline). The rdk table adds codes 55 to 58 and 70; a new pqc
-  table covers 7, 230 to 234 and 250 to 254. A rejected batch that another
+  client's `simulate` stays offline; its broadcast raises
+  `TxError::SimulateRefused`). The rdk table adds codes 55 to 58 and 70; a new
+  pqc table covers 7, 8 (the account has no key yet, so it may send only its
+  key registration), 20 (the account has a key, so the hybrid signature is
+  required), 230 to 234 and 250 to 254. A rejected batch that another
   challenger already caught reads as `batch_already_rejected`.
 - **Safe resend after a halt.** A broadcast whose outcome is unknown (timeout,
   lost connection, a 5xx or 408 answer) now raises `BroadcastUncertainError`
@@ -39,6 +42,13 @@ works against v3.2.8 and later; the batch reward messages need v3.3.0.
   `checkBeforeResend` first: it looks the transaction up by hash and checks
   whether that sequence was used, and answers `included`, `sequence_used`,
   `safe_to_resend` or `unknown`.
+- **Cross-VM callback call (TypeScript).** `CROSS_VM_CALLBACK_SIGNATURE`
+  (`executeCrossVMCallWithCallback(uint8,string,bytes)`, selector
+  `0xe152b7a0`) and `encodeCrossVmCalldata({ ..., callback: true })`, for a
+  contract that must be called back while its call runs (chain v3.3.0). The
+  plain `executeCrossVMCall` is unchanged and stays the default; the
+  `multivm-rollup` template encodes the callback form with
+  `QORE_CROSSVM_CALLBACK=1`.
 - **Rollup creation burn events in both forms.** `parseRollupCreationBurns`
   reads the creation burn with or without `rollup_id` on the event.
 - **Post-quantum key structure check (the chain's rule, version 2).** Before
@@ -57,6 +67,15 @@ works against v3.2.8 and later; the batch reward messages need v3.3.0.
   default 200000 gas), in every language. TypeScript refuses a gas price below
   0.1 uqor; Python, Go, Rust and Java compute the fee from the gas limit when
   no amount is given.
+- **Gas is simulated when a call names no fee (Python, Go, Rust, Java).** A
+  hybrid broadcast with no fee (Python `opts=None`, Go an empty
+  `TxParams.Fee`, Rust `TxOptions::default()`, Java a null `TxParams.fee`)
+  simulates the transaction on the node and uses the estimate x 1.4 at the
+  minimum gas price, as TypeScript's `"auto"` does. A refusal at simulation is
+  raised with its code and nothing is sent; a node that gives no estimate
+  keeps the 200000 gas default. Before, every such call used 200000 gas, too
+  little for most hybrid transactions: a deposit uses about 250000 gas and
+  ran out of gas, still paying its fee.
 - **Key registration answers are checked.** "Already registered" (pqc 7) is
   accepted only when the key on chain is the client's own key; otherwise the
   error names `MsgRotatePQCKey`. A registration refused for its proof of

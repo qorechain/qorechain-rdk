@@ -99,6 +99,8 @@ pub fn rdk_error_info(code: u32) -> Option<RdkErrorInfo> {
 /// its post-quantum keys, or `None` for another code.
 pub fn pqc_error_info(code: u32) -> Option<RdkErrorInfo> {
     Some(match code {
+        8 => info("pqc_no_key", "this account has no post-quantum key yet, so it may send only its key registration", Some("register the key first (MsgRegisterPQCKeyV2 with a proof of possession); the kit does this before the first transaction when the key is not on chain")),
+        20 => info("pqc_hybrid_required", "this account has a post-quantum key, so every transaction needs the hybrid signature", Some("sign hybrid with the registered key (give the client its post-quantum keypair)")),
         7 => info("pqc_key_already_registered", "this account already has a post-quantum key", Some("nothing to do when it is this key; otherwise sign with the registered key or rotate it")),
         230 => info("pqc_weak_key", "the post-quantum public key gives no post-quantum protection", Some("generate a new key pair with the SDK; this key cannot be registered")),
         231 => info("pqc_proof_of_possession", "the key registration has no valid proof of possession", Some("the registration must carry the key's own signature over its proof bytes for this chain id and account; the kit adds it, so update the kit and send the registration again once (a missing proof is refused in CheckTx with no fee charged; an invalid proof that reaches a block costs the fee)")),
@@ -280,6 +282,8 @@ pub const CHAIN_ERROR_TEXT: &[(&str, u32, &str)] = &[
         230,
         "PQC public key gives no post-quantum protection",
     ),
+    ("pqc", 8, "classical fallback not allowed"),
+    ("pqc", 20, "hybrid PQC signature required"),
     ("pqc", 231, "PQC proof of possession does not verify"),
     ("pqc", 232, "PQC key was used by this account before"),
     ("pqc", 233, "no active PQC signature algorithm would remain"),

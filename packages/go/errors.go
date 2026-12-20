@@ -86,6 +86,8 @@ var RdkErrors = map[uint32]RdkErrorInfo{
 // PqcErrors is the pqc codespace codes a rollup operator meets when the kit
 // registers its post-quantum keys.
 var PqcErrors = map[uint32]RdkErrorInfo{
+	8:   {Kind: "pqc_no_key", Message: "this account has no post-quantum key yet, so it may send only its key registration", Hint: "register the key first (MsgRegisterPQCKeyV2 with a proof of possession); the kit does this before the first transaction when the key is not on chain"},
+	20:  {Kind: "pqc_hybrid_required", Message: "this account has a post-quantum key, so every transaction needs the hybrid signature", Hint: "sign hybrid with the registered key (give the client its post-quantum keypair)"},
 	7:   {Kind: "pqc_key_already_registered", Message: "this account already has a post-quantum key", Hint: "nothing to do when it is this key; otherwise sign with the registered key or rotate it"},
 	230: {Kind: "pqc_weak_key", Message: "the post-quantum public key gives no post-quantum protection", Hint: "generate a new key pair with the SDK; this key cannot be registered"},
 	231: {Kind: "pqc_proof_of_possession", Message: "the key registration has no valid proof of possession", Hint: "the registration must carry the key's own signature over its proof bytes for this chain id and account; the kit adds it, so update the kit and send the registration again once (a missing proof is refused in CheckTx with no fee charged; an invalid proof that reaches a block costs the fee)"},
@@ -148,7 +150,7 @@ var ChainErrorText = map[string]map[uint32]string{
 		70: "deposits made before the switch are not resolved",
 	},
 	"pqc": {
-		7: "PQC account already registered", 230: "PQC public key gives no post-quantum protection",
+		7: "PQC account already registered", 8: "classical fallback not allowed", 20: "hybrid PQC signature required", 230: "PQC public key gives no post-quantum protection",
 		231: "PQC proof of possession does not verify", 232: "PQC key was used by this account before",
 		233: "no active PQC signature algorithm would remain", 234: "PQC key maintenance from a keyed account needs the hybrid signature",
 		250: "the KEM key registry is not enabled on this chain yet", 251: "invalid KEM public key",

@@ -964,3 +964,107 @@ fn registered_client_sends_no_registration() {
     assert_eq!(mock.call_count(), 2);
     assert_eq!(tx.sequence(), v.sequence + 1);
 }
+
+// --- automatic gas when a broadcast names no fee ---
+
+/// The fee (gas, uqor) of the one transaction posted to `/cosmos/tx/v1beta1/txs`.
+fn posted_fee(routes: &Routes) -> (u64, String) {
+    use cosmrs::proto::cosmos::tx::v1beta1::{AuthInfo, TxRaw};
+    let posts: Vec<HttpRequest> = routes
+        .requests()
+        .into_iter()
+        .filter(|r| r.method == Method::Post && r.url.ends_with("/cosmos/tx/v1beta1/txs"))
+        .collect();
+    assert_eq!(posts.len(), 1);
+    let body: Value = serde_json::from_str(posts[0].body.as_ref().unwrap()).unwrap();
+    let raw = TxRaw::decode(
+        BASE64
+            .decode(body["tx_bytes"].as_str().unwrap())
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    let fee = AuthInfo::decode(raw.auth_info_bytes.as_slice())
+        .unwrap()
+        .fee
+        .unwrap();
+    (fee.gas_limit, fee.amount[0].amount.clone())
+}
+
+fn auto_gas_client(routes: &Arc<Routes>) -> RdkTxClient<NativeAccount> {
+    let v = vector();
+    hybrid_client(
+        &v,
+        RestClient::with_transport("http://node.example", routes.clone()),
+        SignBytesMode::V2,
+        false,
+    )
+}
+
+#[test]
+fn default_options_use_simulated_gas_times_1_4_at_the_fee_floor() {
+    let v = vector();
+    let routes = Routes::new()
+        .on(
+            "/cosmos/tx/v1beta1/simulate",
+            &[(200, json!({ "gas_info": { "gas_used": "250000" } }))],
+        )
+        .on(
+            "/cosmos/tx/v1beta1/txs",
+            &[(200, json!({ "tx_response": { "code": 0, "txhash": "AB" } }))],
+        );
+    auto_gas_client(&routes)
+        .pause_rollup(&v.msg.rollup_id, "", None, &TxOptions::default())
+        .unwrap();
+    assert_eq!(posted_fee(&routes), (350_000, "35000".to_string()));
+}
+
+#[test]
+fn explicit_options_are_not_simulated() {
+    let v = vector();
+    let routes = Routes::new()
+        .on(
+            "/cosmos/tx/v1beta1/simulate",
+            &[(200, json!({ "gas_info": { "gas_used": "250000" } }))],
+        )
+        .on(
+            "/cosmos/tx/v1beta1/txs",
+            &[(200, json!({ "tx_response": { "code": 0, "txhash": "AB" } }))],
+        );
+    let opts = TxOptions {
+        gas_limit: 300_000,
+        ..TxOptions::default()
+    };
+    auto_gas_client(&routes)
+        .pause_rollup(&v.msg.rollup_id, "", None, &opts)
+        .unwrap();
+    assert_eq!(routes.count("/simulate"), 0);
+    assert_eq!(posted_fee(&routes), (300_000, "30000".to_string()));
+}
+
+#[test]
+fn no_estimate_keeps_the_default_gas() {
+    let v = vector();
+    let routes = Routes::new().on(
+        "/cosmos/tx/v1beta1/txs",
+        &[(200, json!({ "tx_response": { "code": 0, "txhash": "AB" } }))],
+    );
+    auto_gas_client(&routes)
+        .pause_rollup(&v.msg.rollup_id, "", None, &TxOptions::default())
+        .unwrap();
+    assert_eq!(posted_fee(&routes), (200_000, "20000".to_string()));
+}
+
+#[test]
+fn a_refused_simulation_sends_nothing() {
+    let v = vector();
+    let routes = Routes::new().on(
+        "/cosmos/tx/v1beta1/simulate",
+        &[(400, json!({ "code": 6, "message": "rpc error: code = Unknown desc = failed to execute message; message index: 0: batch index 400 outside the commitment window 1..16: invalid batch reward commitment [cosmossdk.io/errors@v1.0.2/errors.go:155] with gas used: '103352': unknown request" }))],
+    );
+    match auto_gas_client(&routes).pause_rollup(&v.msg.rollup_id, "", None, &TxOptions::default()) {
+        Err(TxError::SimulateRefused(d)) => assert_eq!((d.code, d.codespace.as_str()), (57, "rdk")),
+        other => panic!("want SimulateRefused, got {other:?}"),
+    }
+    assert_eq!(routes.count("/cosmos/tx/v1beta1/txs"), 0);
+}

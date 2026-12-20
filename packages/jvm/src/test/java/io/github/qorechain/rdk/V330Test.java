@@ -307,4 +307,82 @@ class V330Test {
             }
         }
     }
+
+    // ---- automatic gas when a broadcast names no fee ----
+
+    private static RdkTxClient registered(MockTransport t) {
+        Account a = Accounts.deriveNativeAccount(MNEMONIC, 0);
+        PqcKeypair kp = Authenticator.derivePqcCanonical(a.address, MNEMONIC);
+        HybridSigningOptions opts = new HybridSigningOptions(kp, false).signBytesVersion(SignBytes.Mode.V2);
+        return new RdkTxClient(a, "qorechain-diana", new RestClient("https://rest.example", t), opts);
+    }
+
+    private static List<String> postedTxs(MockTransport t) throws Exception {
+        List<String> out = new ArrayList<>();
+        for (Transport.Request r : t.requests) {
+            if ("POST".equals(r.method) && r.url.endsWith("/cosmos/tx/v1beta1/txs")) {
+                out.add(new ObjectMapper().readTree(r.body).get("tx_bytes").asText());
+            }
+        }
+        return out;
+    }
+
+    private static MockTransport node(int simStatus, String simBody) {
+        return new MockTransport(req -> {
+            if (req.url.endsWith("/cosmos/tx/v1beta1/simulate") && simStatus != 0) {
+                return new Transport.Response(simStatus, simBody);
+            }
+            if (req.url.endsWith("/cosmos/tx/v1beta1/txs")) {
+                return new Transport.Response(200, "{\"tx_response\":{\"code\":0,\"txhash\":\"AB\"}}");
+            }
+            return null;
+        });
+    }
+
+    private static String signedWith(RdkTxClient c, List<Msg> msgs, long gas) {
+        TxParams p = params();
+        p.fee = Fees.minimumFee(gas);
+        return java.util.Base64.getEncoder().encodeToString(c.sign(msgs, p));
+    }
+
+    @Test
+    void noFeeUsesSimulatedGasTimes1point4AtTheFloor() throws Exception {
+        MockTransport t = node(200, "{\"gas_info\":{\"gas_used\":\"250000\"}}");
+        RdkTxClient c = registered(t);
+        List<Msg> msgs = List.of(c.claimBatchReward("r", 1));
+        c.broadcast(msgs, params());
+        assertEquals(List.of(signedWith(c, msgs, 350_000)), postedTxs(t));
+    }
+
+    @Test
+    void explicitFeeIsNotSimulated() throws Exception {
+        MockTransport t = node(200, "{\"gas_info\":{\"gas_used\":\"250000\"}}");
+        RdkTxClient c = registered(t);
+        List<Msg> msgs = List.of(c.claimBatchReward("r", 1));
+        TxParams p = params();
+        p.fee = Fees.minimumFee(300_000);
+        c.broadcast(msgs, p);
+        assertTrue(t.requests.stream().noneMatch(r -> r.url.endsWith("/simulate")));
+        assertEquals(List.of(signedWith(c, msgs, 300_000)), postedTxs(t));
+    }
+
+    @Test
+    void noEstimateKeepsTheDefaultFee() throws Exception {
+        MockTransport t = node(0, "");
+        RdkTxClient c = registered(t);
+        List<Msg> msgs = List.of(c.claimBatchReward("r", 1));
+        c.broadcast(msgs, params());
+        assertEquals(List.of(signedWith(c, msgs, 200_000)), postedTxs(t));
+    }
+
+    @Test
+    void refusedSimulationSendsNothing() throws Exception {
+        MockTransport t = node(400, "{\"code\":6,\"message\":\"rpc error: code = Unknown desc = failed to execute message; message index: 0: batch index 400 outside the commitment window 1..16: invalid batch reward commitment [cosmossdk.io/errors@v1.0.2/errors.go:155] with gas used: '103352': unknown request\"}");
+        RdkTxClient c = registered(t);
+        List<Msg> msgs = List.of(c.claimBatchReward("r", 1));
+        RdkErrors.DecodedSimulateError e =
+                assertThrows(RdkErrors.DecodedSimulateError.class, () -> c.broadcast(msgs, params()));
+        assertEquals(57, e.code);
+        assertTrue(postedTxs(t).isEmpty());
+    }
 }

@@ -176,6 +176,16 @@ PQC_ERRORS: dict[int, tuple[str, str, Optional[str]]] = {
         "this account already has a post-quantum key",
         "nothing to do when it is this key; otherwise sign with the registered key or rotate it",
     ),
+    8: (
+        "pqc_no_key",
+        "this account has no post-quantum key yet, so it may send only its key registration",
+        "register the key first (MsgRegisterPQCKeyV2 with a proof of possession); the kit does this before the first transaction when the key is not on chain",
+    ),
+    20: (
+        "pqc_hybrid_required",
+        "this account has a post-quantum key, so every transaction needs the hybrid signature",
+        "sign hybrid with the registered key (give the client its post-quantum keypair)",
+    ),
     230: (
         "pqc_weak_key",
         "the post-quantum public key gives no post-quantum protection",
@@ -285,6 +295,8 @@ CHAIN_ERROR_TEXT: dict[str, dict[int, str]] = {
     },
     "pqc": {
         7: "PQC account already registered",
+        8: "classical fallback not allowed",
+        20: "hybrid PQC signature required",
         230: "PQC public key gives no post-quantum protection",
         231: "PQC proof of possession does not verify",
         232: "PQC key was used by this account before",

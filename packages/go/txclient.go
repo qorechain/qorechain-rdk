@@ -111,6 +111,7 @@ func (c *RdkTxClient) Broadcast(ctx context.Context, messages []Msg, p TxParams)
 	if err := preflightMessages(messages); err != nil {
 		return nil, err
 	}
+	auto := len(p.Fee.Amount) == 0 && p.Fee.GasLimit == 0
 	p = withDefaultFee(p)
 	if c.Backend != nil {
 		return c.Backend.SignAndBroadcast(ctx, c.Account.Address, messages, p)
@@ -126,7 +127,7 @@ func (c *RdkTxClient) Broadcast(ctx context.Context, messages []Msg, p TxParams)
 		}
 	}
 	if c.Hybrid != nil {
-		return c.broadcastHybrid(ctx, messages, p)
+		return c.broadcastHybrid(ctx, messages, p, auto)
 	}
 	built, err := c.BuildTx(ctx, messages, p)
 	if err != nil {

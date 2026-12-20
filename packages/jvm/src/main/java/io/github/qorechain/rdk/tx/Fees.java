@@ -9,8 +9,22 @@ public final class Fees {
 
     /** The chain's minimum gas price. */
     public static final String MIN_GAS_PRICE = "0.1uqor";
-    /** The gas limit the kit uses when none is given. */
+    /**
+     * The gas limit the kit uses when none is given and the fee cannot be simulated (a backend
+     * without simulation, or a node that gives no estimate).
+     */
     public static final long DEFAULT_GAS_LIMIT = 200_000;
+
+    /**
+     * The multiplier, in tenths, applied to a simulated gas estimate when a hybrid broadcast names
+     * no fee: 1.4, as in the TypeScript kit's {@code "auto"} fee.
+     */
+    public static final long AUTO_GAS_MULTIPLIER_TENTHS = 14;
+
+    /** The gas limit for a simulated estimate: ceil(estimate x 1.4). */
+    public static long autoGasLimit(long simulated) {
+        return (simulated * AUTO_GAS_MULTIPLIER_TENTHS + 9) / 10;
+    }
 
     /** The least fee, in uqor, the chain accepts for {@code gas}: ceil(gas / 10). */
     public static BigInteger minimumFeeAmount(long gas) {

@@ -66,10 +66,14 @@ const tx = await rdk.connectTx(signer, {
 });
 ```
 
-The signer must be a direct signer (SIGN_MODE_DIRECT), the PQC key must already
-be registered on chain via `MsgRegisterPQCKey` unless you set
-`includePqcPublicKey: true`, and fees must be explicit — pass `fee`, or a
-`gasPrice` on connect so a gas limit or `"auto"` can be priced. `connectTx` also
+The signer must be a direct signer (SIGN_MODE_DIRECT), and the PQC key must
+already be registered on chain unless you set `includePqcPublicKey: true`: the
+client then registers it first, with `MsgRegisterPQCKeyV2` and the key's proof
+of possession, in a transaction of its own (600000 gas, 90000 uqor).
+`pqcKeypairFromEnv(rdk, address)` resolves the key and sets that flag for you.
+Fees default to `"auto"`: the transaction is simulated and priced at the
+`gasPrice` given on connect (default and minimum `0.1uqor`), with the hybrid
+signature's size added. `connectTx` also
 supplies `rest` from the network preset, which the default
 `signBytesVersion: "auto"` needs. `"auto"` recognises both plan names the v2
 sign-bytes shipped under, so `"v1"` / `"v2"` are needed only for a custom
@@ -77,6 +81,26 @@ network.
 
 > From 0.8.0 the Python, Go, Rust and Java RDK clients sign hybrid too, and
 > produce the same bytes as this package for the same input.
+
+## 0.10.0 on chain v3.3.0
+
+```sh
+npm install @qorechain/rdk@0.10.0
+```
+
+1. **Register the key first.** Resolve it with `pqcKeypairFromEnv` and pass
+   `includePqcPublicKey`; the client sends the registration with its proof of
+   possession before your first transaction.
+2. **Fees.** `"auto"` by default; the minimum gas price is 0.1 uqor per gas.
+3. **Batch rewards (based rollups).** `tx.commitBatchReward({ batch })` in an
+   earlier block, then `tx.submitBatch({ ...batch, rewardTo: tx.address })`.
+   The commitment is for a batch index from the next one up to 15 ahead and
+   expires after `batch_reward_commit_ttl_blocks` (from `rdk.params()`).
+4. **Refusals.** pqc 231: the registration's proof of possession is missing or
+   does not verify. A missing proof is refused in CheckTx with no fee charged;
+   an invalid proof that reaches a block costs the fee. pqc 8: no key yet, only
+   the registration may be sent. pqc 20: the account has a key, so the hybrid
+   signature is required. sdk 13: fee below 0.1 uqor per gas.
 
 ## Network reference
 

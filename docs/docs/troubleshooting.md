@@ -92,6 +92,27 @@ also pass a `pqcKeypair` so the client signs hybrid:
 `await rdk.connectTx(signer, { gasPrice: "0.15uqor", pqcKeypair })`. See
 [Keys & funding](guides/keys-and-funding.md).
 
+## A transaction is refused with pqc 8, pqc 20 or sdk 13
+
+- **pqc 8, no key yet.** The account has no post-quantum key on chain, so it may
+  send only its key registration. Resolve the key with `pqcKeypairFromEnv` and
+  pass `includePqcPublicKey` (the kits do this for you): the registration goes
+  first, in a transaction of its own.
+- **pqc 20, hybrid signature required.** The account has a key, so every
+  transaction must carry the hybrid signature. Give the client its
+  post-quantum keypair.
+- **sdk 13, insufficient fee.** The fee is below 0.1 uqor per gas. Nothing is
+  charged. Leave the fee unset so the kit simulates and prices it, or pay at
+  least the minimum.
+
+## Out of gas (sdk 11) with the default fee
+
+An out-of-gas transaction still pays its fee. From 0.10.0 every kit simulates a
+transaction that names no fee and uses the estimate x 1.4; only when the node
+gives no estimate does it fall back to 200000 gas, which is too little for most
+hybrid transactions (a deposit uses about 250000 gas, a batch submission 700000
+or more). Set a gas limit yourself if your node cannot simulate.
+
 ## The key registration is refused (pqc 231, 230 or 7)
 
 The first transaction of a new account registers its post-quantum key, with a

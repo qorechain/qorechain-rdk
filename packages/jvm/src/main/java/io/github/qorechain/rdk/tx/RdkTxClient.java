@@ -233,7 +233,38 @@ public final class RdkTxClient {
         if (hybrid != null && hybrid.includePqcPublicKey && !SdkMessages.isRegistrationOnly(messages)) {
             p = registerPqcKey(p);
         }
+        if (hybrid != null && p.fee == null && !SdkMessages.isRegistrationOnly(messages)) {
+            p = withAutoFee(messages, p);
+        }
         return broadcastSigned(sign(messages, p), p.sequence);
+    }
+
+    /**
+     * The params for a hybrid broadcast that named no fee ({@code p.fee == null}): gas from a
+     * simulation x 1.4, at the fee floor. A fixed 200000 gas is too little for most hybrid
+     * transactions (a deposit uses about 250000, a batch submission 700000 or more), and an
+     * out-of-gas transaction still pays its fee. A refusal at simulation ({@link
+     * io.github.qorechain.rdk.errors.RdkErrors.DecodedSimulateError}) is thrown and nothing is sent;
+     * a node that gives no estimate keeps the default fee.
+     */
+    private TxParams withAutoFee(List<Msg> messages, TxParams p) {
+        long gas;
+        try {
+            gas = simulate(messages, p);
+        } catch (io.github.qorechain.rdk.errors.RdkErrors.DecodedSimulateError refused) {
+            throw refused;
+        } catch (RuntimeException noEstimate) {
+            return p;
+        }
+        if (gas <= 0) {
+            return p;
+        }
+        TxParams auto = new TxParams();
+        auto.sequence = p.sequence;
+        auto.accountNumber = p.accountNumber;
+        auto.memo = p.memo;
+        auto.fee = Fees.minimumFee(Math.max(Fees.autoGasLimit(gas), Fees.DEFAULT_GAS_LIMIT));
+        return auto;
     }
 
     /**

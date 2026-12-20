@@ -14,19 +14,23 @@ oracle, token, or registry from EVM code.
 - Cross-VM bridge: the **EVM→QoreChain Native** precompile at
   `0x0000000000000000000000000000000000000901`, called as
   `executeCrossVMCall(uint8 targetVM, string targetContract, bytes payload)`
-  with `targetVM = 1` for QoreChain Native.
+  with `targetVM = 1` for QoreChain Native. From chain v3.3.0 a contract that
+  must be called back while its call runs (a swap or flash-loan callback) uses
+  `executeCrossVMCallWithCallback` (selector `0xe152b7a0`, same arguments) and
+  must be written to be reentered; set `QORE_CROSSVM_CALLBACK=1` for the script
+  to encode it. Never set bit 0x80 on `targetVM`: the chain refuses it.
 - `src/crossvm-call.ts` checks that the call can reach its target (precompile
   active, bridge enabled, target allowlisted), then encodes the calldata with the
   RDK's `encodeCrossVmCalldata`; `contracts/CrossVmCaller.sol` is the equivalent
   on-chain call. (EVM↔QoreChain Native only — SVM is separate.)
 
-> **Status: the precompile is not active on mainnet or testnet today.** It runs
-> only once governance lists its address in the EVM parameter
-> `active_static_precompiles` (it is not listed on either network), and it
-> reaches only targets governance has allowlisted in the cross-VM parameter
-> `bridge_allowed_targets` (empty on testnet; served at
-> `/qorechain/crossvm/v1/params` from chain v3.2.5). Check the live state for
-> your target any time:
+> **Status: the precompile is not active on mainnet.** It is built into v3.3.0
+> and opens on mainnet step by step through governance: it runs only once
+> governance lists its address in the EVM parameter `active_static_precompiles`,
+> and it reaches only targets governance has allowlisted in the cross-VM
+> parameter `bridge_allowed_targets` (served at `/qorechain/crossvm/v1/params`
+> from chain v3.2.5). On testnet it is listed and a few targets are allowlisted.
+> Check the live state for your target any time:
 >
 > ```ts
 > import { crossVmTargetReady } from "@qorechain/rdk";
@@ -77,6 +81,22 @@ cp .env.example .env
 
 Edit `.env`: set `QORE_NETWORK`, the `QORE_*_URL` endpoints, and your operator key
 (`QORE_OPERATOR_PRIVATE_KEY_HEX` or `QORE_MNEMONIC`). Never commit `.env`.
+
+## Key registration and fees (chain v3.3.0)
+
+- **First transaction.** `src/signer.ts` resolves the operator's post-quantum
+  key from `QORE_MNEMONIC` (or `QORE_PQC_SEED_HEX`). When the chain holds no key
+  for the account yet, the RDK first sends `MsgRegisterPQCKeyV2` with the key's
+  proof of possession, in a transaction of its own (600000 gas, 90000 uqor),
+  then your transaction. An account with no key may send nothing else (pqc 8);
+  an account with a key must sign hybrid (pqc 20).
+- **pqc 231.** The registration's proof of possession is missing or does not
+  verify. A missing proof is refused in CheckTx with no fee charged; an invalid
+  proof that reaches a block costs the fee. Update `@qorechain/rdk` and send it
+  once more; do not retry in a loop.
+- **Fees.** Transactions are priced `"auto"`: simulated, then charged at
+  `QORE_GAS_PRICE` (default `0.15uqor`; the networks refuse less than
+  `0.1uqor` per gas, sdk 13).
 
 ## Scripts
 

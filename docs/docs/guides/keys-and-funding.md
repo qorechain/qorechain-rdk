@@ -162,10 +162,12 @@ A few things to know:
   custom network you know better than the resolver does.
   `resolveSignBytesVersion` and `isHybridSignBytesRejection` are re-exported if
   you want to inspect or handle this yourself.
-- **Fees must be explicit.** The hybrid builder needs a concrete `StdFee`, so
-  either pass `fee` per transaction or set `gasPrice` on connect (a gas limit is
-  priced with it, and `"auto"` simulates first). Without either, the client
-  throws instead of guessing.
+- **Fees.** `"auto"` is the default: the client simulates and prices the
+  transaction at the `gasPrice` given on connect (default and minimum
+  `0.1uqor`). Pass `fee` (a `StdFee` or a gas number) to set it yourself. From
+  0.10.0 the Python, Go, Rust and Java clients also simulate a transaction that
+  names no fee (estimate x 1.4 at 0.1 uqor per gas); they fall back to 200000
+  gas only when the node gives no estimate.
 
 > **Every client signs hybrid from 0.8.0.** Python, Go, Rust and Java sign
 > through their QoreChain SDK when given a post-quantum keypair, with the same

@@ -26,13 +26,17 @@ developer-facing front door for launching rollups on the network.
 
 ## What's new
 
-**0.10.0**: support for QoreChain v3.3.0 in all five languages: batch rewards
-for based rollups (commit, submit with `rewardTo`, claim), fees at the chain's
-minimum gas price by default, readable refusals from fee simulation, a
-resend check after a broadcast with an unknown outcome, the rollup creation
-burn read in both event forms, and a local check that refuses a post-quantum
-key the chain would refuse. Also fixes settlement receipts for batches that are
-not final yet. See the [changelog](CHANGELOG.md).
+**0.10.0**: support for QoreChain v3.3.0 in all five languages: a new
+account's key registration carries its proof of possession, batch rewards for
+based rollups (commit, submit with `rewardTo`, claim), fees at the chain's
+minimum gas price by default, with the gas simulated in all five languages
+when a call names none, readable refusals from fee simulation, a resend check
+after a broadcast with an unknown outcome, the rollup creation burn read in
+both event forms, the cross-VM callback call (`executeCrossVMCallWithCallback`)
+in TypeScript, and a local check that refuses a post-quantum key the chain
+would refuse. Also fixes settlement receipts for batches that are not final
+yet. See the [changelog](CHANGELOG.md) and
+[Getting started on chain v3.3.0](#getting-started-on-chain-v330) below.
 
 **0.9.1**: qledger-v1 watchers and batch submitters read back posts made
 through authz `MsgExec` and x/group proposals (before, such a post stopped the
@@ -199,6 +203,87 @@ const config = presets.defi({ rollupId: "my-defi-rollup" });
 // Validate against the compatibility matrix before submitting.
 config.validate();
 ```
+
+## Getting started on chain v3.3.0
+
+### 1. Register the account's post-quantum key (first step)
+
+Every transaction on both networks carries the hybrid signature (ML-DSA-87 +
+secp256k1). An account with no post-quantum key on chain may send only its key
+registration, and from chain v3.3.0 that registration (`MsgRegisterPQCKeyV2`)
+must carry a **proof of possession**: the key's own signature over the chain id
+and the account. The kits build it for you. Resolve the key from the mnemonic;
+when the chain has none yet, the client registers it in a transaction of its
+own (600000 gas, 90000 uqor) before your first transaction, waits for it to be
+included, and then sends yours:
+
+```ts
+import { createRdkClient, signerFromEnv, pqcKeypairFromEnv } from "@qorechain/rdk";
+
+const rdk = createRdkClient({ network: "testnet" });
+const signer = (await signerFromEnv())!; // QORE_MNEMONIC
+const [{ address }] = await signer.getAccounts();
+const pqc = (await pqcKeypairFromEnv(rdk, address))!; // the key the chain holds, or a new one
+const tx = await rdk.connectTx(signer, {
+  pqcKeypair: pqc.keypair,
+  includePqcPublicKey: pqc.includePqcPublicKey, // true: register it first
+});
+```
+
+Python (`pqc_keypair_from_env` + `connect_tx`), Go (`PqcKeypairFromEnv` +
+`ConnectTx`), Rust (`resolve_pqc_keypair` + `HybridSigningOptions::from`) and
+Java (`Accounts.pqcKeypairFromEnv` + `HybridSigningOptions.from`) do the same.
+An account whose key is already registered skips the registration; a second
+registration of the same key is answered "already registered" (pqc 7) and
+accepted, while a different key needs `MsgRotatePQCKey`.
+
+### 2. Fees
+
+- The networks' minimum gas price is **0.1 uqor per gas**; a lower fee is
+  refused before inclusion (sdk 13, nothing charged).
+- When a call names no fee, each kit **simulates** the transaction and uses
+  the estimate x 1.4 at that minimum price (TypeScript: `fee: "auto"` with a
+  `gasPrice`, which also adds the hybrid signature's size). A refusal at
+  simulation is returned with its code and nothing is sent. Only when the node
+  gives no estimate does a kit fall back to 200000 gas (20000 uqor), which is
+  too little for most transactions: a deposit uses about 250000 gas, a batch
+  submission 700000 or more, and a transaction that runs out of gas still pays
+  its fee.
+- The key registration has a fixed fee: 600000 gas, 90000 uqor.
+
+### 3. Batch rewards (based rollups)
+
+The account that will be paid commits to the exact batch in an earlier block,
+then the batch is submitted naming it in `rewardTo`. The reward is paid when the
+batch finalizes. Both rules apply: the commitment must name a batch index from
+the next one up to 15 ahead, and it expires after
+`batch_reward_commit_ttl_blocks` (read it from the params, do not hard-code it).
+
+```ts
+const params = await rdk.params(); // batchRewardsOff, batchRewardCommitTtlBlocks, proposer/prover bps
+const batch = { rollupId, batchIndex, stateRoot, prevStateRoot, txCount, dataHash, inboxEnd, anchorSignature };
+
+await tx.commitBatchReward({ batch }); // block N
+await tx.submitBatch({ ...batch, rewardTo: tx.address }); // block N+1 or later
+// At finality the chain pays reward_claim to rewardTo (event rdk_batch_reward_paid).
+// A batch submitted without rewardTo can be claimed once by its committer:
+// await tx.claimBatchReward({ rollupId, batchIndex });
+```
+
+See [Batch rewards](docs/docs/guides/batch-rewards.md) for the other languages.
+
+### 4. Refusals you may meet
+
+| Code | Meaning |
+| --- | --- |
+| pqc 231 | The key registration's proof of possession is missing or does not verify. A missing proof is refused in CheckTx with no fee charged; an invalid proof that reaches a block costs the fee. |
+| pqc 8 | The account has no post-quantum key yet, so it may send only its key registration. |
+| pqc 20 | The account has a key, so every transaction needs the hybrid signature. |
+| sdk 13 | The fee is below 0.1 uqor per gas. Nothing is charged. |
+| rdk 57 | Invalid batch reward commitment: commit in an earlier block, to a batch index at most 15 ahead, to the batch exactly as you will submit it. |
+
+`decodeRdkTxError` (and each language's equivalent) turns a code into a stable
+kind, a message and a hint.
 
 ## Operate a rollup from the command line
 

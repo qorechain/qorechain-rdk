@@ -329,6 +329,20 @@
    "code": 0,
    "kind": "unknown",
    "detail": ""
+  },
+  {
+   "text": "account has no PQC key and classical fallback is disabled: classical fallback not allowed",
+   "codespace": "pqc",
+   "code": 8,
+   "kind": "pqc_no_key",
+   "detail": "account has no PQC key and classical fallback is disabled"
+  },
+  {
+   "text": "account qor1qenz5zyxjwflrexv567uwzulmae4pcpm7cmxgj has a registered PQC key and must include the hybrid signature extension (hybrid mode: required): hybrid PQC signature required",
+   "codespace": "pqc",
+   "code": 20,
+   "kind": "pqc_hybrid_required",
+   "detail": "account qor1qenz5zyxjwflrexv567uwzulmae4pcpm7cmxgj has a registered PQC key and must include the hybrid signature extension (hybrid mode: required)"
   }
  ],
  "burnEvents": [
